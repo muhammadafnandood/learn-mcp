@@ -1,0 +1,353 @@
+import { env, exports } from "cloudflare:workers";
+import { beforeAll, describe, expect, it } from "vite-plus/test";
+import mig001 from "../db/migrations/001_staging_flat_sales.sql?raw";
+import mig002 from "../db/migrations/002_first_normal_form.sql?raw";
+import mig003 from "../db/migrations/003_second_normal_form.sql?raw";
+import mig004 from "../db/migrations/004_third_normal_form.sql?raw";
+import mig005 from "../db/migrations/005_connector_role_and_rls.sql?raw";
+import mig006 from "../db/migrations/006_company_settings.sql?raw";
+import mig007 from "../db/migrations/007_pgvector_policies_and_products.sql?raw";
+import { createCimdFetcher } from "../src/cimd-fetch.ts";
+import dbSource from "../src/db.ts?raw";
+import { assertVector1024, deterministicTestEmbed, splitPolicyRules } from "../src/embeddings.ts";
+import indexSource from "../src/index.ts?raw";
+import { decodeOrderCursor, encodeOrderCursor, formatSchemaSummary } from "../src/sales.ts";
+import salesSource from "../src/sales.ts?raw";
+import settingsSource from "../src/settings.ts?raw";
+import tenantSource from "../src/tenant.ts?raw";
+import {
+	applyMigrationsToTestD1,
+	BASE_URL,
+	callMcp,
+	callTool,
+	registerTestClient,
+	signUpAndGetMcpToken,
+} from "./helpers.ts";
+
+describe("learn-mcp-step-08 tenancy, OAuth, pgvector/RLS invariants, and query audit", () => {
+	let registeredClientId = "";
+	const redirectUri = "https://client.example.test/callback";
+
+	beforeAll(async () => {
+		await applyMigrationsToTestD1(env.AUTH_DB);
+		registeredClientId = await registerTestClient(redirectUri);
+	});
+
+	it("returns health, 404, login/consent HTML, and OAuth discovery metadata", async () => {
+		const healthRes = await exports.default.fetch(`${BASE_URL}/health`);
+		expect(healthRes.status).toBe(200);
+		expect(await healthRes.json()).toEqual({ ok: true, service: "learn-mcp-step-08" });
+
+		const notFoundRes = await exports.default.fetch(`${BASE_URL}/unknown`);
+		expect(notFoundRes.status).toBe(404);
+
+		const loginRes = await exports.default.fetch(`${BASE_URL}/login`);
+		expect(loginRes.status).toBe(200);
+		expect(await loginRes.text()).toContain("Stockroom MCP Sales");
+
+		const selectRes = await exports.default.fetch(`${BASE_URL}/select-company`);
+		expect(selectRes.status).toBe(200);
+		expect(await selectRes.text()).toContain("Choose Company Workspace");
+
+		const consentRes = await exports.default.fetch(`${BASE_URL}/consent`);
+		expect(consentRes.status).toBe(200);
+		expect(await consentRes.text()).toContain("Authorize MCP Client");
+
+		const prmRes = await exports.default.fetch(
+			`${BASE_URL}/.well-known/oauth-protected-resource/mcp`,
+		);
+		expect(prmRes.status).toBe(200);
+		const prm = (await prmRes.json()) as { resource: string; authorization_servers: string[] };
+		expect(prm.resource).toBe(`${BASE_URL}/mcp`);
+		expect(prm.authorization_servers).toEqual([`${BASE_URL}/api/auth`]);
+	});
+
+	it("returns 401 with WWW-Authenticate when /mcp has no token and refuses fake tokens", async () => {
+		const preflightRes = await exports.default.fetch(`${BASE_URL}/mcp`, { method: "OPTIONS" });
+		expect(preflightRes.status).toBe(204);
+		expect(preflightRes.headers.get("access-control-allow-origin")).toBe("*");
+
+		const res = await exports.default.fetch(`${BASE_URL}/mcp`, {
+			method: "POST",
+			headers: {
+				"content-type": "application/json",
+				accept: "application/json, text/event-stream",
+			},
+			body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+		});
+		expect(res.status).toBe(401);
+		const wwwAuth = res.headers.get("www-authenticate") ?? "";
+		expect(wwwAuth).toContain("Bearer");
+		expect(wwwAuth).toContain("resource_metadata=");
+
+		const badTokenRes = await callMcp("not-a-real-token", {
+			jsonrpc: "2.0",
+			id: 2,
+			method: "tools/list",
+			params: {},
+		});
+		expect(badTokenRes.status).toBe(401);
+	});
+
+	it("lists all 16 Step 08 tools, enforces roles, and validates tool inputs strictly", async () => {
+		const alice = await signUpAndGetMcpToken({
+			name: "Alice Admin",
+			email: `alice-${crypto.randomUUID().slice(0, 8)}@stockroom.test`,
+			password: "Password123!",
+			clientId: registeredClientId,
+			redirectUri,
+		});
+
+		const toolsRes = await callMcp(alice.accessToken, {
+			jsonrpc: "2.0",
+			id: 1,
+			method: "tools/list",
+			params: {},
+		});
+		expect(toolsRes.status).toBe(200);
+		const toolNames = (toolsRes.payload.result?.tools ?? []).map((t) => t.name).sort();
+		expect(toolNames).toEqual([
+			"add_policy_document",
+			"answer_business_question",
+			"compare_designs",
+			"create_order",
+			"describe_schema",
+			"find_products",
+			"get_company_settings",
+			"get_order",
+			"get_sales_summary",
+			"invite_member",
+			"list_company_members",
+			"list_my_companies",
+			"list_orders",
+			"remove_member",
+			"search_sales_policy",
+			"update_company_settings",
+		]);
+
+		// Reject arbitrary SQL or unknown question via strict Zod enum
+		const badQuestionRes = await callTool(alice.accessToken, "answer_business_question", {
+			question: "SELECT * FROM pg_shadow",
+		});
+		expect(badQuestionRes.payload.error || badQuestionRes.payload.result?.isError).toBeTruthy();
+
+		// Reject invalid create_order payloads (empty items / non-positive quantity / invalid status)
+		const badCreateRes = await callTool(alice.accessToken, "create_order", {
+			customerId: "CUST-KHI",
+			status: "shipped",
+			items: [],
+		});
+		expect(badCreateRes.payload.error || badCreateRes.payload.result?.isError).toBeTruthy();
+
+		// Reject invalid list_orders limit (> 25) or bad date format
+		const badListRes = await callTool(alice.accessToken, "list_orders", {
+			dateFrom: "12/01/2026",
+			limit: 500,
+		});
+		expect(badListRes.payload.error || badListRes.payload.result?.isError).toBeTruthy();
+
+		// Reject impossible calendar dates (e.g. Feb 30) at Zod validation before DB
+		const badCalendarDateRes = await callTool(alice.accessToken, "create_order", {
+			customerId: "CUST-KHI",
+			orderDate: "2026-02-30",
+			status: "pending",
+			items: [{ productId: "SKU-RICE-25KG", quantity: 1 }],
+		});
+		expect(
+			badCalendarDateRes.payload.error || badCalendarDateRes.payload.result?.isError,
+		).toBeTruthy();
+
+		// Reject invalid settings updates at Zod validation before DB
+		const badSettingsRes = await callTool(alice.accessToken, "update_company_settings", {
+			currency: "rupees",
+		});
+		expect(badSettingsRes.payload.error || badSettingsRes.payload.result?.isError).toBeTruthy();
+
+		// Reject empty settings update (refine requires at least one field)
+		const emptySettingsRes = await callTool(alice.accessToken, "update_company_settings", {});
+		expect(emptySettingsRes.payload.error || emptySettingsRes.payload.result?.isError).toBeTruthy();
+
+		// Admin can list company members
+		const membersRes = await callTool(alice.accessToken, "list_company_members", {});
+		expect(membersRes.status).toBe(200);
+		expect(membersRes.payload.result?.isError).not.toBe(true);
+
+		// Demote Alice to member -> 403-style tool errors on every admin-only tool
+		await env.AUTH_DB.prepare("UPDATE member SET role = ? WHERE userId = ?")
+			.bind("member", alice.userId)
+			.run();
+
+		for (const [tool, args] of [
+			["list_company_members", {}],
+			["update_company_settings", { currency: "USD" }],
+			["invite_member", { email: "someone@stockroom.test", role: "member" }],
+			["remove_member", { email: "someone@stockroom.test" }],
+			[
+				"add_policy_document",
+				{ documentId: "discounts.md", title: "Discounts", content: "1. Max 10% off." },
+			],
+		] as const) {
+			const demotedRes = await callTool(alice.accessToken, tool, args, 6);
+			expect(demotedRes.payload.result?.isError, `${tool} must refuse a member`).toBe(true);
+			expect(demotedRes.payload.result?.content?.[0]?.text).toContain("403");
+		}
+
+		// Remove membership -> 403 on /mcp
+		await env.AUTH_DB.prepare("DELETE FROM member WHERE userId = ?").bind(alice.userId).run();
+		const removedRes = await callMcp(alice.accessToken, {
+			jsonrpc: "2.0",
+			id: 7,
+			method: "tools/list",
+			params: {},
+		});
+		expect(removedRes.status).toBe(403);
+	});
+
+	it("CIMD fetcher refuses redirects and allows 304 Not Modified", async () => {
+		for (const redirectCode of [301, 302, 303, 307, 308]) {
+			const fetcher = createCimdFetcher(
+				async () =>
+					new Response(null, {
+						status: redirectCode,
+						headers: { location: "https://evil.example.com/client.json" },
+					}),
+			);
+			await expect(fetcher("https://chatgpt.com/oauth/client.json")).rejects.toThrow(/redirect/i);
+		}
+
+		const ok304 = createCimdFetcher(async () => new Response(null, { status: 304 }));
+		expect((await ok304("https://chatgpt.com/oauth/client.json")).status).toBe(304);
+	});
+
+	it("SQL migrations 001-006 define 3NF tables, NOBYPASSRLS connector role, FORCE RLS, and TRUNCATE block", () => {
+		expect(mig001).toContain("CREATE TABLE IF NOT EXISTS staging.flat_sales");
+		expect(mig002).toContain("CREATE TABLE IF NOT EXISTS staging.sales_1nf");
+		expect(mig003).toContain("CREATE TABLE IF NOT EXISTS staging.orders_2nf");
+		for (const table of ["categories", "customers", "products", "orders", "order_items"]) {
+			expect(mig004).toContain(`CREATE TABLE IF NOT EXISTS public.${table}`);
+		}
+
+		const mig005NoComments = mig005.replace(/--[^\r\n]*/g, "");
+		expect(mig005NoComments).toContain("CREATE ROLE app_connector NOLOGIN NOBYPASSRLS");
+		expect(mig005NoComments.replace(/NOBYPASSRLS/g, "")).not.toContain("BYPASSRLS");
+		expect(mig005NoComments).toContain("ENABLE ROW LEVEL SECURITY");
+		expect(mig005NoComments).toContain("FORCE ROW LEVEL SECURITY");
+		expect(mig005NoComments).toContain("current_setting(''app.tenant_id'', true)");
+		expect(mig005NoComments).toContain(
+			"WITH CHECK (org_id = current_setting(''app.tenant_id'', true))",
+		);
+		expect(mig005NoComments).toContain("REVOKE TRUNCATE");
+		expect(mig005NoComments).toContain("REVOKE ALL ON public.schema_migrations");
+
+		const mig006NoComments = mig006.replace(/--[^\r\n]*/g, "");
+		expect(mig006NoComments).toContain("CREATE TABLE IF NOT EXISTS public.company_settings");
+		expect(mig006NoComments).toContain("ENABLE ROW LEVEL SECURITY");
+		expect(mig006NoComments).toContain("FORCE ROW LEVEL SECURITY");
+		expect(mig006NoComments).toContain(
+			"WITH CHECK (org_id = current_setting('app.tenant_id', true))",
+		);
+		expect(mig006NoComments).toContain(
+			"GRANT SELECT, INSERT, UPDATE ON public.company_settings TO app_connector",
+		);
+		expect(mig006NoComments).toContain("REVOKE TRUNCATE ON public.company_settings");
+
+		const mig007NoComments = mig007.replace(/--[^\r\n]*/g, "");
+		expect(mig007NoComments).toContain("CREATE EXTENSION IF NOT EXISTS vector");
+		expect(mig007NoComments).toContain("embedding vector(1024)");
+		expect(mig007NoComments).toContain("CREATE TABLE IF NOT EXISTS public.policy_passages");
+		expect(mig007NoComments).toContain("ENABLE ROW LEVEL SECURITY");
+		expect(mig007NoComments).toContain("FORCE ROW LEVEL SECURITY");
+		expect(mig007NoComments).toContain("USING (org_id = current_setting('app.tenant_id', true))");
+	});
+
+	it("validates 1024-dim embeddings and splits policy documents per rule with line numbers", () => {
+		const vec = deterministicTestEmbed("10% discount for wholesale orders");
+		expect(assertVector1024(vec).length).toBe(1024);
+		expect(() => assertVector1024([1, 2, 3])).toThrow(/1024-dimension/);
+		expect(
+			splitPolicyRules("# Heading\n1. First rule.\n\n2. Second rule.").map((p) => [
+				p.lineNo,
+				p.content,
+			]),
+		).toEqual([
+			[2, "1. First rule."],
+			[4, "2. Second rule."],
+		]);
+	});
+
+	it("tenant router sets a transaction-local tenant and all SQL queries carry explicit org_id filters", () => {
+		expect(dbSource).toContain('await client.query("BEGIN")');
+		expect(dbSource).toContain("SELECT set_config('app.tenant_id', $1, true)");
+		expect(dbSource).toContain('await client.query("COMMIT")');
+		expect(dbSource).toContain('await client.query("ROLLBACK")');
+		expect(dbSource).toContain("withTenantDatabase");
+		expect(dbSource).toContain("HYPERDRIVE_ENTERPRISE");
+		expect(dbSource).toContain("tenantConnectionString");
+		expect(indexSource).not.toMatch(/\bfrom\s+["']pg["']/);
+		expect(indexSource).toContain("withTenantDatabase(");
+		expect(indexSource).not.toContain("forTenant(");
+		expect(tenantSource).toContain("tenantKey");
+		expect(tenantSource).toContain("tenantObjectName");
+		expect(tenantSource).toContain("TenantEnvelope");
+		expect(tenantSource).toContain("resolveTenantContext");
+		expect(settingsSource).toContain("org_id = $1");
+
+		// Verify every tenant SQL query in src/sales.ts binds org_id to a parameter ($N) or inserts org_id
+		const queryRegex = /\.query(?:<[^>]*>)?\s*\(\s*`([\s\S]*?)`/g;
+		const tenantTables = [
+			"public.categories",
+			"public.customers",
+			"public.products",
+			"public.orders",
+			"public.order_items",
+			"staging.flat_sales",
+		];
+		let checked = 0;
+		for (const match of salesSource.matchAll(queryRegex)) {
+			const sql = (match[1] ?? "").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/--[^\r\n]*/g, " ");
+			if (!tenantTables.some((t) => sql.includes(t))) continue;
+			checked += 1;
+			const hasOrgGuard =
+				/\b(?:\w+\.)?org_id\s*=\s*\$\d+/.test(sql) ||
+				/^\s*INSERT\s+INTO\b[\s\S]*?\([^)]*\borg_id\b[^)]*\)/i.test(sql);
+			expect(hasOrgGuard).toBe(true);
+		}
+		expect(checked).toBeGreaterThanOrEqual(20);
+	});
+
+	it("encodes/decodes order cursors and formats schema summaries cleanly", () => {
+		const cursor = encodeOrderCursor("2026-10-15", "ORD-2026-1001");
+		expect(decodeOrderCursor(cursor)).toEqual({
+			orderDate: "2026-10-15",
+			orderId: "ORD-2026-1001",
+		});
+		expect(() => decodeOrderCursor("not-valid-base64!")).toThrow(/Invalid pagination cursor/);
+
+		const text = formatSchemaSummary("normalized", {
+			tables: [
+				{
+					schema: "public",
+					table: "orders",
+					columns: [
+						{ name: "org_id", dataType: "text", nullable: false },
+						{ name: "order_id", dataType: "text", nullable: false },
+						{ name: "customer_id", dataType: "text", nullable: false },
+						{ name: "status", dataType: "text", nullable: false },
+					],
+					primaryKey: ["org_id", "order_id"],
+					foreignKeys: [
+						"orders_org_id_customer_id_fkey: FOREIGN KEY (org_id, customer_id) REFERENCES customers(org_id, customer_id) ON DELETE RESTRICT",
+					],
+					checkConstraints: ["orders_status_check: CHECK (status = 'pending')"],
+				},
+			],
+			designNotes: ["unit_price is a deliberate copy on purpose."],
+		});
+
+		expect(text).toContain("public.orders (4 cols, PK: [org_id, order_id])");
+		expect(text).toContain("Columns: org_id text NOT NULL, order_id text NOT NULL");
+		expect(text).toContain("Foreign keys: orders_org_id_customer_id_fkey: FOREIGN KEY");
+		expect(text).toContain("Check constraints: orders_status_check: CHECK");
+		expect(text).toContain("Notes:\n- unit_price is a deliberate copy on purpose.");
+	});
+});

@@ -1,0 +1,1430 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import { env } from "cloudflare:workers";
+import { McpServer } from "@modelcontextprotocol/server";
+import { createMcpHandler } from "agents/mcp/server";
+import { z } from "zod";
+import {
+	createAuth,
+	listCompanyMembers,
+	requireMcpAuth,
+	resolveOrigin,
+	resolveVerifiedCaller,
+} from "./auth.ts";
+import {
+	createCompanyInvitation,
+	ForbiddenError,
+	getInvitationView,
+	InviteMemberInputSchema,
+	listMyCompanies,
+	removeCompanyMember,
+	RemoveMemberInputSchema,
+} from "./company.ts";
+import { DatabaseConfigError, withTenantDatabase } from "./db.ts";
+import {
+	renderConsentPage,
+	renderInvitationPage,
+	renderLoginPage,
+	renderSelectCompanyPage,
+	renderStatusPage,
+} from "./pages.ts";
+import {
+	answerBusinessQuestion,
+	BusinessQuestionSchema,
+	CompareTopicSchema,
+	compareDesigns,
+	CreatableOrderStatusSchema,
+	createOrder,
+	describeSchema,
+	formatSchemaSummary,
+	getOrder,
+	getSalesSummary,
+	listOrders,
+	NotFoundError,
+	OrderStatusSchema,
+	SchemaScopeSchema,
+	SummaryGroupBySchema,
+	ToolInputError,
+} from "./sales.ts";
+import {
+	clearSettingsCache,
+	DEFAULT_COMPANY_SETTINGS,
+	readCompanySettings,
+	readSettingsCache,
+	settingsCacheKey,
+	UpdateCompanySettingsSchema,
+	upsertCompanySettings,
+	writeSettingsCache,
+} from "./settings.ts";
+import { EmbeddingError, embedOne } from "./embeddings.ts";
+import {
+	AddPolicyDocumentInputSchema,
+	FindProductsInputSchema,
+	findProductsByMeaning,
+	SearchSalesPolicyInputSchema,
+	searchSalesPolicy,
+	upsertPolicyDocument,
+} from "./retrieval.ts";
+import {
+	getTenantContext,
+	isAdminRole,
+	resolveTenantContext,
+	tenantStorage,
+	type TenantContext,
+} from "./tenant.ts";
+
+const DescribeSchemaInputSchema = z.object({
+	scope: SchemaScopeSchema.default("normalized").describe(
+		"Which tables to inspect: 'normalized' (the 3NF sales tables: categories, customers, products, orders, order_items), 'staging' (staging.flat_sales spreadsheet), or 'all' (both).",
+	),
+});
+
+const DescribeSchemaOutputSchema = z.object({
+	tables: z.array(
+		z.object({
+			schema: z.string(),
+			table: z.string(),
+			columns: z.array(
+				z.object({
+					name: z.string(),
+					dataType: z.string(),
+					nullable: z.boolean(),
+				}),
+			),
+			primaryKey: z.array(z.string()),
+			foreignKeys: z.array(z.string()),
+			checkConstraints: z.array(z.string()),
+		}),
+	),
+	designNotes: z.array(z.string()),
+});
+
+const AnswerBusinessQuestionInputSchema = z.object({
+	question: BusinessQuestionSchema.describe(
+		"Named business question to run via fixed, company-scoped SQL: 'monthly_revenue', 'top_products', 'best_customers', 'revenue_by_category', 'order_status_breakdown', 'city_sales_summary', 'repeat_customers', 'average_order_value', 'recent_orders', or 'historical_vs_catalog_price'.",
+	),
+	limit: z
+		.number()
+		.int()
+		.min(1)
+		.max(25)
+		.default(10)
+		.describe("Maximum number of rows to return (1-25, default 10)."),
+});
+
+const QueryRowSchema = z.record(z.string(), z.union([z.string(), z.number(), z.null()]));
+
+const AnswerBusinessQuestionOutputSchema = z.object({
+	question: BusinessQuestionSchema,
+	summary: z.string(),
+	rows: z.array(QueryRowSchema),
+	rowCount: z.number().int(),
+	hasCompanyData: z.boolean(),
+});
+
+const CompareDesignsInputSchema = z.object({
+	topic: CompareTopicSchema.default("customer_cities").describe(
+		"Anomaly or normalization topic to compare between staging.flat_sales and the 3NF tables: 'customer_cities', 'multi_product_cells', 'top_products', 'category_totals', or 'price_history'.",
+	),
+});
+
+const CompareDesignsOutputSchema = z.object({
+	topic: CompareTopicSchema,
+	flatSummary: z.string(),
+	normalizedSummary: z.string(),
+	anomalyExplanation: z.string(),
+	flatRows: z.array(QueryRowSchema),
+	normalizedRows: z.array(QueryRowSchema),
+	hasCompanyData: z.boolean(),
+});
+
+const DateIsoSchema = z
+	.string()
+	.regex(/^\d{4}-\d{2}-\d{2}$/, "Use ISO date format YYYY-MM-DD.")
+	.refine((val) => {
+		const parsed = new Date(`${val}T00:00:00.000Z`);
+		return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === val;
+	}, "Use a valid calendar date in YYYY-MM-DD format.");
+
+const ListOrdersInputSchema = z.object({
+	dateFrom: DateIsoSchema.optional().describe("Inclusive start order date (YYYY-MM-DD)."),
+	dateTo: DateIsoSchema.optional().describe("Inclusive end order date (YYYY-MM-DD)."),
+	customerId: z
+		.string()
+		.trim()
+		.min(1)
+		.max(64)
+		.optional()
+		.describe("Optional customer ID filter (e.g. 'CUST-KHI')."),
+	productId: z
+		.string()
+		.trim()
+		.min(1)
+		.max(64)
+		.optional()
+		.describe("Optional product ID filter to find orders containing that SKU."),
+	status: OrderStatusSchema.optional().describe("Optional order status filter."),
+	cursor: z
+		.string()
+		.trim()
+		.min(1)
+		.max(128)
+		.optional()
+		.describe("Opaque pagination cursor from the previous `list_orders` response."),
+	limit: z
+		.number()
+		.int()
+		.min(1)
+		.max(25)
+		.default(10)
+		.describe("Page size (1-25, default 10) to keep results small for context."),
+});
+
+const ListOrdersOutputSchema = z.object({
+	summary: z.string(),
+	orders: z.array(
+		z.object({
+			orderId: z.string(),
+			orderDate: z.string(),
+			status: z.string(),
+			customerId: z.string(),
+			customerName: z.string(),
+			city: z.string(),
+			lineCount: z.number().int(),
+			totalPkr: z.number(),
+		}),
+	),
+	count: z.number().int(),
+	hasMore: z.boolean(),
+	nextCursor: z.string().nullable(),
+});
+
+const GetOrderInputSchema = z.object({
+	orderId: z.string().trim().min(1).max(64).describe("Order ID to inspect (e.g. 'ORD-2025-1101')."),
+});
+
+const OrderLineDetailSchema = z.object({
+	lineNo: z.number().int(),
+	productId: z.string(),
+	productName: z.string(),
+	quantity: z.number().int(),
+	unitPricePkr: z.number(),
+	lineTotalPkr: z.number(),
+});
+
+const OrderDetailSchema = z.object({
+	orderId: z.string(),
+	orderDate: z.string(),
+	status: z.string(),
+	customerId: z.string(),
+	customerName: z.string(),
+	city: z.string(),
+	lineCount: z.number().int(),
+	orderTotalPkr: z.number(),
+	lines: z.array(OrderLineDetailSchema),
+});
+
+const GetSalesSummaryInputSchema = z.object({
+	groupBy: SummaryGroupBySchema.default("month").describe(
+		"Dimension to aggregate by: 'month', 'product', or 'customer'.",
+	),
+	dateFrom: DateIsoSchema.optional().describe("Inclusive start order date (YYYY-MM-DD)."),
+	dateTo: DateIsoSchema.optional().describe("Inclusive end order date (YYYY-MM-DD)."),
+	includeCancelled: z
+		.boolean()
+		.default(false)
+		.describe("Include cancelled orders in totals (default false)."),
+	limit: z
+		.number()
+		.int()
+		.min(1)
+		.max(25)
+		.default(12)
+		.describe("Maximum grouped rows to return (1-25, default 12)."),
+});
+
+const GetSalesSummaryOutputSchema = z.object({
+	groupBy: SummaryGroupBySchema,
+	summary: z.string(),
+	totals: z.object({
+		orderCount: z.number().int(),
+		unitsSold: z.number().int(),
+		revenuePkr: z.number(),
+	}),
+	rows: z.array(QueryRowSchema),
+	rowCount: z.number().int(),
+});
+
+const CreateOrderInputSchema = z.object({
+	orderId: z
+		.string()
+		.trim()
+		.regex(/^[A-Za-z0-9_-]{4,40}$/, "Use 4-40 alphanumeric, dash, or underscore characters.")
+		.optional()
+		.describe("Optional custom order ID; if omitted, one is generated automatically."),
+	customerId: z
+		.string()
+		.trim()
+		.min(1)
+		.max(64)
+		.describe("Existing customer ID in your company (e.g. 'CUST-KHI')."),
+	orderDate: DateIsoSchema.optional().describe("Order date (YYYY-MM-DD); defaults to today UTC."),
+	status: CreatableOrderStatusSchema.default("pending").describe(
+		"Initial order status ('pending' or 'confirmed').",
+	),
+	items: z
+		.array(
+			z.object({
+				productId: z
+					.string()
+					.trim()
+					.min(1)
+					.max(64)
+					.describe("Product SKU ID in your company (e.g. 'SKU-RICE-25KG')."),
+				quantity: z.number().int().min(1).max(10000).describe("Positive whole-unit quantity."),
+			}),
+		)
+		.min(1)
+		.max(25)
+		.describe("At least one product line item to include in the order."),
+});
+
+const CreateOrderOutputSchema = z.object({
+	summary: z.string(),
+	order: OrderDetailSchema,
+});
+
+const ListCompanyMembersInputSchema = z.object({}).strict();
+
+const CompanyMemberSchema = z.object({
+	id: z.string(),
+	name: z.string(),
+	email: z.string(),
+	role: z.string(),
+	joinedAt: z.string(),
+});
+
+const ListCompanyMembersOutputSchema = z.object({
+	workspaceId: z.string(),
+	workspaceName: z.string(),
+	members: z.array(CompanyMemberSchema),
+	count: z.number().int(),
+});
+
+const ListMyCompaniesOutputSchema = z.object({
+	activeCompanyId: z.string(),
+	count: z.number().int(),
+	companies: z.array(
+		z.object({
+			id: z.string(),
+			name: z.string(),
+			role: z.string(),
+			tier: z.string(),
+			active: z.boolean(),
+		}),
+	),
+	note: z.string(),
+});
+
+const CompanySettingsOutputSchema = z.object({
+	currency: z.string(),
+	fiscalYearStartMonth: z.number().int(),
+	salesThresholdPkr: z.number(),
+});
+
+const GetCompanySettingsOutputSchema = z.object({
+	companyId: z.string(),
+	settings: CompanySettingsOutputSchema,
+	updatedAt: z.string().nullable(),
+	updatedBy: z.string().nullable(),
+	source: z.enum(["cache", "database", "defaults"]),
+});
+
+const UpdateCompanySettingsOutputSchema = z.object({
+	summary: z.string(),
+	companyId: z.string(),
+	settings: CompanySettingsOutputSchema,
+	updatedAt: z.string(),
+	updatedBy: z.string(),
+	cacheCleared: z.boolean(),
+});
+
+const InviteMemberOutputSchema = z.object({
+	summary: z.string(),
+	companyId: z.string(),
+	invitation: z.object({
+		id: z.string(),
+		email: z.string(),
+		role: z.string(),
+		status: z.string(),
+		expiresAt: z.string(),
+		acceptUrl: z.string(),
+	}),
+	note: z.string(),
+});
+
+const RemoveMemberOutputSchema = z.object({
+	summary: z.string(),
+	companyId: z.string(),
+	removed: z.object({
+		userId: z.string(),
+		email: z.string(),
+	}),
+	removedSessions: z.number().int(),
+});
+
+const SearchSalesPolicyOutputSchema = z.object({
+	query: z.string(),
+	abstained: z.boolean(),
+	threshold: z.number(),
+	message: z.string(),
+	matches: z.array(
+		z.object({
+			documentId: z.string(),
+			title: z.string(),
+			lineNo: z.number().int(),
+			content: z.string(),
+			similarity: z.number(),
+		}),
+	),
+});
+
+const FindProductsOutputSchema = z.object({
+	query: z.string(),
+	abstained: z.boolean(),
+	threshold: z.number(),
+	message: z.string(),
+	products: z.array(
+		z.object({
+			productId: z.string(),
+			name: z.string(),
+			description: z.string(),
+			catalogPricePkr: z.number(),
+			similarity: z.number(),
+		}),
+	),
+});
+
+const AddPolicyDocumentOutputSchema = z.object({
+	summary: z.string(),
+	companyId: z.string(),
+	documentId: z.string(),
+	title: z.string(),
+	passageCount: z.number().int(),
+});
+
+function forbiddenToolError(tenant: TenantContext, action: string) {
+	if (isAdminRole(tenant.role)) {
+		return null;
+	}
+	return {
+		isError: true as const,
+		content: [
+			{
+				type: "text" as const,
+				text: `403 Forbidden: role "${tenant.role}" cannot ${action}. Only company admins can do this.`,
+			},
+		],
+	};
+}
+
+function sanitizeToolError(err: unknown): {
+	isError: true;
+	content: Array<{ type: "text"; text: string }>;
+} {
+	if (
+		err instanceof DatabaseConfigError ||
+		err instanceof ToolInputError ||
+		err instanceof NotFoundError ||
+		err instanceof ForbiddenError ||
+		err instanceof EmbeddingError
+	) {
+		return {
+			isError: true,
+			content: [{ type: "text", text: err.message }],
+		};
+	}
+
+	// Keep database row values and connection details out of both logs and tool responses.
+	const rawCode =
+		typeof err === "object" && err !== null && "code" in err
+			? (err as { code?: unknown }).code
+			: undefined;
+	const pgCode =
+		typeof rawCode === "string" || typeof rawCode === "number"
+			? String(rawCode)
+			: typeof err === "object" && err !== null && "code" in err
+				? "PG_ERROR"
+				: "UNEXPECTED_ERROR";
+	console.error(`[sales-tool] failure (${pgCode})`);
+
+	let safeText = "Database operation failed. Please verify your inputs and try again.";
+	if (pgCode === "23505") {
+		safeText = "Conflict: a record with that identifier already exists for your company.";
+	} else if (pgCode === "23514") {
+		safeText = "Validation failed: a database check constraint rejected the input values.";
+	} else if (pgCode === "42501") {
+		safeText = "Permission denied by database role or row-level security policy.";
+	}
+
+	return {
+		isError: true,
+		content: [{ type: "text", text: safeText }],
+	};
+}
+
+/**
+ * Build a fresh McpServer per request so no tool registration or request state
+ * leaks across concurrent requests in the same Worker isolate.
+ */
+function createServer(): McpServer {
+	const server = new McpServer({
+		name: "learn-mcp-step-08",
+		version: "1.0.0",
+	});
+
+	server.registerTool(
+		"describe_schema",
+		{
+			description:
+				"Describe the Neon Postgres sales database tables, columns, primary keys, foreign keys, and check constraints (no sample rows). Use when the user asks how the database is designed, why tables are normalized to 3NF, or how staging.flat_sales compares to the normalized tables.",
+			inputSchema: DescribeSchemaInputSchema,
+			outputSchema: DescribeSchemaOutputSchema,
+			annotations: {
+				title: "Describe Sales Schema",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async ({ scope }) => {
+			const tenant = getTenantContext();
+			try {
+				const result = await withTenantDatabase(tenant, env, (client) =>
+					describeSchema(client, scope),
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text: formatSchemaSummary(scope, result),
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"answer_business_question",
+		{
+			description:
+				"Answer one of ten named sales questions from the normalized 3NF Neon tables for the signed-in user's company using fixed, parameterized SQL (never arbitrary SQL). Use for monthly revenue, top products, best customers, category breakdown, order statuses, city summary, repeat customers, average order value, recent orders, or historical vs catalog prices.",
+			inputSchema: AnswerBusinessQuestionInputSchema,
+			outputSchema: AnswerBusinessQuestionOutputSchema,
+			annotations: {
+				title: "Answer Business Question",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async ({ question, limit }) => {
+			const tenant = getTenantContext();
+			try {
+				const result = await withTenantDatabase(tenant, env, (client) =>
+					answerBusinessQuestion(client, tenant.orgId, question, limit),
+				);
+				const text =
+					result.rows.length > 0
+						? `${result.summary}\n${JSON.stringify(result.rows, null, 2)}`
+						: result.summary;
+				return {
+					content: [{ type: "text", text }],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"compare_designs",
+		{
+			description:
+				"Compare the messy staging.flat_sales spreadsheet against the normalized 3NF tables for the signed-in user's company to show real update anomalies (e.g. a customer appearing in two cities), 1NF multi-product cell failures, category pollution, or deliberate unit_price preservation.",
+			inputSchema: CompareDesignsInputSchema,
+			outputSchema: CompareDesignsOutputSchema,
+			annotations: {
+				title: "Compare Flat vs 3NF Designs",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async ({ topic }) => {
+			const tenant = getTenantContext();
+			try {
+				const result = await withTenantDatabase(tenant, env, (client) =>
+					compareDesigns(client, tenant.orgId, topic),
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text: [
+								`Topic: ${result.topic}`,
+								`Flat spreadsheet: ${result.flatSummary}`,
+								`Normalized 3NF: ${result.normalizedSummary}`,
+								`Why it matters: ${result.anomalyExplanation}`,
+								`Flat rows: ${JSON.stringify(result.flatRows)}`,
+								`Normalized rows: ${JSON.stringify(result.normalizedRows)}`,
+							].join("\n\n"),
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"list_orders",
+		{
+			description:
+				"List sales orders for the signed-in company with optional date range, customerId, productId, or status filters and keyset cursor pagination. Keeps page size small (1-25) and returns nextCursor when more pages exist.",
+			inputSchema: ListOrdersInputSchema,
+			outputSchema: ListOrdersOutputSchema,
+			annotations: {
+				title: "List Orders (Paginated)",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async (args) => {
+			const tenant = getTenantContext();
+			try {
+				const result = await withTenantDatabase(tenant, env, (client) =>
+					listOrders(client, tenant.orgId, args),
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text:
+								result.orders.length > 0
+									? `${result.summary}\n${JSON.stringify(result.orders, null, 2)}${result.nextCursor ? `\nnextCursor: ${result.nextCursor}` : ""}`
+									: result.summary,
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"get_order",
+		{
+			description:
+				"Inspect one order and its line items for the signed-in company by orderId. Returns an identical not-found error whether the order does not exist or belongs to another company.",
+			inputSchema: GetOrderInputSchema,
+			outputSchema: OrderDetailSchema,
+			annotations: {
+				title: "Get Order Details",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async ({ orderId }) => {
+			const tenant = getTenantContext();
+			try {
+				const order = await withTenantDatabase(tenant, env, (client) =>
+					getOrder(client, tenant.orgId, orderId),
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Order ${order.orderId} (${order.orderDate}, ${order.status}) for ${order.customerName} (${order.city}) — PKR ${order.orderTotalPkr.toLocaleString("en-US")}:\n${JSON.stringify(order.lines, null, 2)}`,
+						},
+					],
+					structuredContent: order,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"get_sales_summary",
+		{
+			description:
+				"Get compact aggregated sales totals and breakdown grouped by 'month', 'product', or 'customer' for the signed-in company, with optional dateFrom/dateTo filters.",
+			inputSchema: GetSalesSummaryInputSchema,
+			outputSchema: GetSalesSummaryOutputSchema,
+			annotations: {
+				title: "Get Sales Summary",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async (args) => {
+			const tenant = getTenantContext();
+			try {
+				const result = await withTenantDatabase(tenant, env, (client) =>
+					getSalesSummary(client, tenant.orgId, args),
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text:
+								result.rows.length > 0
+									? `${result.summary}\n${JSON.stringify(result.rows, null, 2)}`
+									: result.summary,
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"create_order",
+		{
+			description:
+				"Create a new order with one or more product line items inside a single database transaction for the signed-in company. Copies each product's current catalog_price into order_items.unit_price automatically.",
+			inputSchema: CreateOrderInputSchema,
+			outputSchema: CreateOrderOutputSchema,
+			annotations: {
+				title: "Create Order",
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: false,
+				openWorldHint: false,
+			},
+		},
+		async (args) => {
+			const tenant = getTenantContext();
+			try {
+				const result = await withTenantDatabase(tenant, env, (client) =>
+					createOrder(client, tenant.orgId, args),
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `${result.summary}\n${JSON.stringify(result.order, null, 2)}`,
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"list_company_members",
+		{
+			description:
+				"List all members and roles in the signed-in user's active company workspace. Admin-only: returns a 403-style error for non-admin members.",
+			inputSchema: ListCompanyMembersInputSchema,
+			outputSchema: ListCompanyMembersOutputSchema,
+			annotations: {
+				title: "List Company Members",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async () => {
+			const tenant = getTenantContext();
+			const forbidden = forbiddenToolError(tenant, "list company members");
+			if (forbidden) return forbidden;
+
+			const rawMembers = await listCompanyMembers(env.AUTH_DB, tenant.orgId);
+			const members = rawMembers.map((m) => ({
+				id: m.userId,
+				name: m.name,
+				email: m.email,
+				role: m.role,
+				joinedAt: m.joinedAt,
+			}));
+			const lines = members.map((m) => `- ${m.name} (${m.email}) [${m.role}]`).join("\n");
+
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Company "${tenant.orgName}" (${tenant.orgId}) has ${members.length} member(s):\n${lines}`,
+					},
+				],
+				structuredContent: {
+					workspaceId: tenant.orgId,
+					workspaceName: tenant.orgName,
+					members,
+					count: members.length,
+				},
+			};
+		},
+	);
+
+	server.registerTool(
+		"list_my_companies",
+		{
+			description:
+				"List the companies (tenants) the signed-in user belongs to, with their role, isolation tier and which company this connection is active for. Use when the user asks which companies they can access or wants to switch company. There is no switch-company tool: to change company, reconnect the MCP client and pick the company on the consent page.",
+			inputSchema: z.object({}).strict(),
+			outputSchema: ListMyCompaniesOutputSchema,
+			annotations: {
+				title: "List My Companies",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async () => {
+			const tenant = getTenantContext();
+			const companies = await listMyCompanies(env.AUTH_DB, tenant.userId, tenant.orgId);
+			const lines = companies
+				.map(
+					(c) =>
+						`- ${c.name} (${c.id}) [${c.role}, ${c.tier}${c.active ? ", active connection" : ""}]`,
+				)
+				.join("\n");
+			const note =
+				"A connection's token speaks for one company. To work in another company, reconnect your MCP client and choose that company on the consent page.";
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Active company: ${tenant.orgName} (${tenant.orgId}).\nCompanies you belong to:\n${lines}\n${note}`,
+					},
+				],
+				structuredContent: {
+					activeCompanyId: tenant.orgId,
+					count: companies.length,
+					companies,
+					note,
+				},
+			};
+		},
+	);
+
+	server.registerTool(
+		"get_company_settings",
+		{
+			description:
+				"Get the signed-in company's settings (currency, fiscal year start month, sales threshold in PKR). Reads a Workers KV cache keyed by the company ID, falling back to Neon with row-level security and defaults when nothing is stored yet.",
+			inputSchema: z.object({}).strict(),
+			outputSchema: GetCompanySettingsOutputSchema,
+			annotations: {
+				title: "Get Company Settings",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async () => {
+			const tenant = getTenantContext();
+			try {
+				const cacheKey = settingsCacheKey(tenant);
+				const cached = await readSettingsCache(env.SETTINGS_KV, cacheKey);
+				if (cached) {
+					const s = cached.settings;
+					return {
+						content: [
+							{
+								type: "text",
+								text: `Settings for ${tenant.orgName} (from cache): currency ${s.currency}, fiscal year starts month ${s.fiscalYearStartMonth}, sales threshold PKR ${s.salesThresholdPkr}.`,
+							},
+						],
+						structuredContent: {
+							companyId: tenant.orgId,
+							settings: s,
+							updatedAt: cached.updatedAt,
+							updatedBy: cached.updatedBy,
+							source: "cache" as const,
+						},
+					};
+				}
+
+				const stored = await withTenantDatabase(tenant, env, (client) =>
+					readCompanySettings(client, tenant.orgId),
+				);
+				const value = stored ?? {
+					settings: DEFAULT_COMPANY_SETTINGS,
+					updatedAt: null,
+					updatedBy: null,
+				};
+				await writeSettingsCache(env.SETTINGS_KV, cacheKey, value);
+				const s = value.settings;
+				const source = stored ? ("database" as const) : ("defaults" as const);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Settings for ${tenant.orgName} (from ${source}): currency ${s.currency}, fiscal year starts month ${s.fiscalYearStartMonth}, sales threshold PKR ${s.salesThresholdPkr}.`,
+						},
+					],
+					structuredContent: {
+						companyId: tenant.orgId,
+						settings: s,
+						updatedAt: value.updatedAt,
+						updatedBy: value.updatedBy,
+						source,
+					},
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"update_company_settings",
+		{
+			description:
+				"Update the signed-in company's settings (currency, fiscal year start month, sales threshold in PKR). Admin-only: returns a 403-style error for non-admin members. Writes to Neon inside the company's database and clears the Workers KV cache entry.",
+			inputSchema: UpdateCompanySettingsSchema,
+			outputSchema: UpdateCompanySettingsOutputSchema,
+			annotations: {
+				title: "Update Company Settings",
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async (patch) => {
+			const tenant = getTenantContext();
+			const forbidden = forbiddenToolError(tenant, "update company settings");
+			if (forbidden) return forbidden;
+			try {
+				const stored = await withTenantDatabase(tenant, env, (client) =>
+					upsertCompanySettings(client, tenant.orgId, patch, tenant.userId),
+				);
+				await clearSettingsCache(env.SETTINGS_KV, settingsCacheKey(tenant));
+				const s = stored.settings;
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Updated settings for ${tenant.orgName}: currency ${s.currency}, fiscal year starts month ${s.fiscalYearStartMonth}, sales threshold PKR ${s.salesThresholdPkr}. The cached settings entry was cleared.`,
+						},
+					],
+					structuredContent: {
+						summary: `Updated company settings for ${tenant.orgName}.`,
+						companyId: tenant.orgId,
+						settings: s,
+						updatedAt: stored.updatedAt ?? new Date().toISOString(),
+						updatedBy: stored.updatedBy ?? tenant.userId,
+						cacheCleared: true,
+					},
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"invite_member",
+		{
+			description:
+				"Invite a colleague by email to the signed-in company with the 'member' or 'admin' role. Admin-only: returns a 403-style error for non-admin members. Stockroom sends no email, so the tool returns an accept link the invitee opens while signed in with that exact email.",
+			inputSchema: InviteMemberInputSchema,
+			outputSchema: InviteMemberOutputSchema,
+			annotations: {
+				title: "Invite Company Member",
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: false,
+				openWorldHint: false,
+			},
+		},
+		async ({ email, role }) => {
+			const tenant = getTenantContext();
+			const forbidden = forbiddenToolError(tenant, "invite members");
+			if (forbidden) return forbidden;
+			try {
+				const auth = getRequestAuth(tenant.origin);
+				const invitation = await createCompanyInvitation(env.AUTH_DB, auth, {
+					orgId: tenant.orgId,
+					inviterId: tenant.userId,
+					actorRole: tenant.role,
+					email,
+					role,
+					origin: tenant.origin,
+				});
+				const note =
+					"Stockroom sends no email. Share the accept link; the invitee must sign in with this exact email address and accept it. Until then they are not a member.";
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Invited ${invitation.email} to ${invitation.organizationName} as ${invitation.role}. Accept link: ${invitation.acceptUrl} (expires ${invitation.expiresAt}). ${note}`,
+						},
+					],
+					structuredContent: {
+						summary: `Invited ${invitation.email} to ${invitation.organizationName} as ${invitation.role}.`,
+						companyId: tenant.orgId,
+						invitation: {
+							id: invitation.id,
+							email: invitation.email,
+							role: invitation.role,
+							status: invitation.status,
+							expiresAt: invitation.expiresAt,
+							acceptUrl: invitation.acceptUrl,
+						},
+						note,
+					},
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"remove_member",
+		{
+			description:
+				"Remove a member from the signed-in company by email. Admin-only: returns a 403-style error for non-admin members. The removed member's next MCP call is refused because membership is re-checked on every request.",
+			inputSchema: RemoveMemberInputSchema,
+			outputSchema: RemoveMemberOutputSchema,
+			annotations: {
+				title: "Remove Company Member",
+				readOnlyHint: false,
+				destructiveHint: true,
+				idempotentHint: false,
+				openWorldHint: false,
+			},
+		},
+		async ({ email }) => {
+			const tenant = getTenantContext();
+			const forbidden = forbiddenToolError(tenant, "remove members");
+			if (forbidden) return forbidden;
+			try {
+				const removed = await removeCompanyMember(env.AUTH_DB, {
+					orgId: tenant.orgId,
+					actorUserId: tenant.userId,
+					actorRole: tenant.role,
+					email,
+				});
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Removed ${removed.email} (${removed.userId}) from ${tenant.orgName}. Their next MCP call will be refused and ${removed.removedSessions} browser session(s) were deleted.`,
+						},
+					],
+					structuredContent: {
+						summary: `Removed ${removed.email} from ${tenant.orgName}.`,
+						companyId: tenant.orgId,
+						removed: { userId: removed.userId, email: removed.email },
+						removedSessions: removed.removedSessions,
+					},
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"search_sales_policy",
+		{
+			description:
+				"Search the signed-in company's sales policy documents by meaning (pgvector cosine similarity). Returns up to 3 matching passages with documentId and lineNo for citations, or abstained: true when nothing matches closely enough. Always cite documentId and lineNo when answering, and if abstained is true, tell the user plainly that the policies do not cover the question.",
+			inputSchema: SearchSalesPolicyInputSchema,
+			outputSchema: SearchSalesPolicyOutputSchema,
+			annotations: {
+				title: "Search Sales Policy",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async ({ query, limit }) => {
+			const tenant = getTenantContext();
+			try {
+				const vector = await embedOne(query, env);
+				const result = await withTenantDatabase(tenant, env, (client) =>
+					searchSalesPolicy(client, tenant.orgId, query, vector, { limit }),
+				);
+				const text = result.abstained
+					? result.message
+					: `${result.message}\n${result.matches
+							.map(
+								(m) => `- [${m.documentId}:${m.lineNo}] (similarity ${m.similarity}): ${m.content}`,
+							)
+							.join("\n")}`;
+				return {
+					content: [{ type: "text", text }],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"find_products",
+		{
+			description:
+				"Find products in the signed-in company's catalog by meaning from their descriptions (and exact SKU codes). Always cite productId and product name from the returned matches.",
+			inputSchema: FindProductsInputSchema,
+			outputSchema: FindProductsOutputSchema,
+			annotations: {
+				title: "Find Products by Meaning",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async ({ query, limit }) => {
+			const tenant = getTenantContext();
+			try {
+				const vector = await embedOne(query, env);
+				const result = await withTenantDatabase(tenant, env, (client) =>
+					findProductsByMeaning(client, tenant.orgId, query, vector, { limit }),
+				);
+				const text = result.abstained
+					? result.message
+					: `${result.message}\n${result.products
+							.map(
+								(p) =>
+									`- ${p.productId} (${p.name}, PKR ${p.catalogPricePkr}, similarity ${p.similarity}): ${p.description}`,
+							)
+							.join("\n")}`;
+				return {
+					content: [{ type: "text", text }],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"add_policy_document",
+		{
+			description:
+				"Add or replace a sales policy document for the signed-in company. Splits the document into one passage per rule, embeds each rule with Workers AI (@cf/baai/bge-m3), and stores them under row-level security. Admin-only: returns a 403-style error for non-admin members.",
+			inputSchema: AddPolicyDocumentInputSchema,
+			outputSchema: AddPolicyDocumentOutputSchema,
+			annotations: {
+				title: "Add Policy Document",
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async (input) => {
+			const tenant = getTenantContext();
+			const forbidden = forbiddenToolError(tenant, "add policy documents");
+			if (forbidden) return forbidden;
+			try {
+				const saved = await withTenantDatabase(tenant, env, (client) =>
+					upsertPolicyDocument(client, tenant.orgId, tenant.userId, input, env),
+				);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Saved policy document "${saved.documentId}" (${saved.title}) with ${saved.passageCount} indexed rule passage(s) for ${tenant.orgName}.`,
+						},
+					],
+					structuredContent: {
+						summary: `Saved policy document ${saved.documentId} (${saved.passageCount} passages).`,
+						companyId: tenant.orgId,
+						documentId: saved.documentId,
+						title: saved.title,
+						passageCount: saved.passageCount,
+					},
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	return server;
+}
+
+const requestAuthStorage = new AsyncLocalStorage<ReturnType<typeof createAuth>>();
+
+function getRequestAuth(origin: string): ReturnType<typeof createAuth> {
+	return requestAuthStorage.getStore() ?? createAuth(env, origin);
+}
+
+// Create the stateless handler once at module level; each request invokes createServer().
+export const mcpHandler = createMcpHandler(createServer, {
+	route: "/mcp",
+});
+
+const PUBLIC_OAUTH_CORS_HEADERS: Record<string, string> = {
+	"Access-Control-Allow-Origin": "*",
+	"Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+	"Access-Control-Allow-Headers":
+		"Content-Type, Accept, Authorization, mcp-session-id, mcp-protocol-version",
+	"Access-Control-Expose-Headers": "WWW-Authenticate, mcp-session-id",
+	"Access-Control-Max-Age": "86400",
+};
+
+function isPublicOAuthCorsPath(pathname: string): boolean {
+	return (
+		pathname === "/mcp" ||
+		pathname.startsWith("/.well-known/") ||
+		pathname === "/api/auth/oauth2/token" ||
+		pathname === "/api/auth/oauth2/register" ||
+		pathname === "/api/auth/jwks"
+	);
+}
+
+function withPublicCors(response: Response): Response {
+	const headers = new Headers(response.headers);
+	for (const [key, value] of Object.entries(PUBLIC_OAUTH_CORS_HEADERS)) {
+		if (!headers.has(key)) {
+			headers.set(key, value);
+		}
+	}
+	return new Response(response.body, {
+		status: response.status,
+		statusText: response.statusText,
+		headers,
+	});
+}
+
+export default {
+	async fetch(request: Request, runtimeEnv: Env, ctx: ExecutionContext): Promise<Response> {
+		const url = new URL(request.url);
+		const origin = resolveOrigin(
+			request,
+			(runtimeEnv as { BETTER_AUTH_URL?: string }).BETTER_AUTH_URL,
+		);
+
+		if (request.method === "OPTIONS" && isPublicOAuthCorsPath(url.pathname)) {
+			return new Response(null, { status: 204, headers: PUBLIC_OAUTH_CORS_HEADERS });
+		}
+
+		if (url.pathname === "/health") {
+			return Response.json({ ok: true, service: "learn-mcp-step-08" });
+		}
+
+		if (url.pathname === "/login") {
+			return renderLoginPage();
+		}
+
+		if (url.pathname === "/select-company") {
+			return renderSelectCompanyPage();
+		}
+
+		if (url.pathname === "/consent") {
+			return renderConsentPage();
+		}
+
+		const auth = createAuth(runtimeEnv, origin);
+
+		if (url.pathname === "/accept-invitation") {
+			if (request.method === "POST") {
+				const form = await request.formData().catch(() => null);
+				const rawId = form?.get("id");
+				const invitationId = typeof rawId === "string" ? rawId.trim() : "";
+				if (!invitationId) {
+					return renderStatusPage(
+						"Invitation not found",
+						"This invitation link is missing its id.",
+						400,
+					);
+				}
+				const view = await getInvitationView(runtimeEnv.AUTH_DB, invitationId);
+				try {
+					await auth.api.acceptInvitation({
+						body: { invitationId },
+						headers: request.headers,
+					});
+					const companyName = view?.organizationName ?? "the company";
+					return renderStatusPage(
+						"Invitation accepted",
+						`You joined ${companyName}. Reconnect your MCP client and choose ${companyName} on the consent page to work with its data.`,
+						200,
+					);
+				} catch (err) {
+					const message = err instanceof Error ? err.message : "Could not accept this invitation.";
+					return renderStatusPage("Could not accept invitation", message, 403);
+				}
+			}
+
+			const session = await auth.api.getSession({ headers: request.headers });
+			if (!session?.user) {
+				const next = encodeURIComponent(`${url.pathname}${url.search}`);
+				return Response.redirect(`${origin}/login?next=${next}`, 302);
+			}
+
+			const invitationId = url.searchParams.get("id")?.trim() ?? "";
+			if (!invitationId) {
+				return renderStatusPage(
+					"Invitation not found",
+					"This invitation link is missing its id.",
+					404,
+				);
+			}
+			const invitation = await getInvitationView(runtimeEnv.AUTH_DB, invitationId);
+			if (!invitation) {
+				return renderStatusPage(
+					"Invitation not found",
+					"This invitation does not exist or was removed.",
+					404,
+				);
+			}
+
+			const signedInEmail = (session.user.email ?? "").toLowerCase();
+			if (signedInEmail !== invitation.email.toLowerCase()) {
+				return renderInvitationPage({
+					organizationName: invitation.organizationName,
+					email: invitation.email,
+					role: invitation.role,
+					status: invitation.status,
+					invitationId: invitation.id,
+					canAccept: false,
+					message: `This invitation was issued for ${invitation.email}, but you are signed in as ${session.user.email}. Sign out and sign in with the invited email address.`,
+				});
+			}
+
+			if (invitation.status !== "pending" || invitation.expired) {
+				const reason =
+					invitation.expired && invitation.status === "pending"
+						? "This invitation has expired. Ask a company admin to send a new one."
+						: `This invitation is ${invitation.status} and can no longer be accepted.`;
+				return renderInvitationPage({
+					organizationName: invitation.organizationName,
+					email: invitation.email,
+					role: invitation.role,
+					status: invitation.status,
+					invitationId: invitation.id,
+					canAccept: false,
+					message: reason,
+				});
+			}
+
+			return renderInvitationPage({
+				organizationName: invitation.organizationName,
+				email: invitation.email,
+				role: invitation.role,
+				status: invitation.status,
+				invitationId: invitation.id,
+				canAccept: true,
+				message: `${invitation.inviterName ?? "A company admin"} invited you to join as ${invitation.role}. Accept to become a member of this company.`,
+			});
+		}
+
+		if (url.pathname === "/.well-known/oauth-authorization-server") {
+			const rewritten = new URL(request.url);
+			rewritten.pathname = "/.well-known/oauth-authorization-server/api/auth";
+			return withPublicCors(await auth.handler(new Request(rewritten.toString(), request)));
+		}
+
+		if (url.pathname === "/.well-known/openid-configuration") {
+			const rewritten = new URL(request.url);
+			rewritten.pathname = "/api/auth/.well-known/openid-configuration";
+			return withPublicCors(await auth.handler(new Request(rewritten.toString(), request)));
+		}
+
+		if (
+			url.pathname.startsWith("/api/auth/") ||
+			url.pathname === "/api/auth" ||
+			url.pathname.startsWith("/.well-known/")
+		) {
+			const authResponse = await auth.handler(request);
+			return isPublicOAuthCorsPath(url.pathname) ? withPublicCors(authResponse) : authResponse;
+		}
+
+		if (url.pathname === "/mcp") {
+			const protectedHandler = requireMcpAuth(
+				auth,
+				async (authedRequest, accessTokenClaims) => {
+					const caller = await resolveVerifiedCaller(
+						runtimeEnv.AUTH_DB,
+						accessTokenClaims as Record<string, unknown>,
+					);
+					if (!caller) {
+						return Response.json(
+							{
+								jsonrpc: "2.0",
+								error: {
+									code: -32001,
+									message: "Forbidden: caller is not an active member of this company.",
+								},
+								id: null,
+							},
+							{ status: 403 },
+						);
+					}
+
+					try {
+						const tenant = await resolveTenantContext(runtimeEnv.AUTH_DB, caller, origin);
+						return requestAuthStorage.run(auth, () =>
+							tenantStorage.run(tenant, () => mcpHandler(authedRequest, runtimeEnv, ctx)),
+						);
+					} catch (err) {
+						console.error("[tenant] could not resolve tenant context");
+						return Response.json(
+							{
+								jsonrpc: "2.0",
+								error: {
+									code: -32002,
+									message:
+										err instanceof DatabaseConfigError
+											? err.message
+											: "Tenant routing is unavailable. Try again shortly.",
+								},
+								id: null,
+							},
+							{ status: 503 },
+						);
+					}
+				},
+				{
+					resource: `${origin}/mcp`,
+				},
+			);
+
+			return withPublicCors(await protectedHandler(request));
+		}
+
+		return new Response("Not found. Connect an MCP client to /mcp.", { status: 404 });
+	},
+} satisfies ExportedHandler<Env>;
