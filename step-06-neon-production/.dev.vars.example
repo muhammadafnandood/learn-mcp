@@ -1,0 +1,9 @@
+# Copy to .dev.vars for local development. Never commit .dev.vars.
+BETTER_AUTH_SECRET=replace-with-32-byte-random-hex
+BETTER_AUTH_URL=http://localhost:5173
+# Owner connection string (used ONLY by local CLI scripts: db:migrate, db:seed, test:db)
+DATABASE_URL=postgresql://owner:<password>@ep-step-06-example.neon.tech/neondb?sslmode=require
+# Throwaway Neon dev branch owner connection string (used by npm run test:db)
+TEST_DATABASE_URL=postgresql://owner:<password>@ep-dev-step-06-example.neon.tech/neondb?sslmode=require
+# Least-privilege app_connector role connection string for local `npm run dev` Hyperdrive emulation
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://app_connector:<connector_password>@ep-dev-step-06-example.neon.tech/neondb?sslmode=require
