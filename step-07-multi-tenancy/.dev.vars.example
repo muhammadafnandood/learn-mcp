@@ -1,0 +1,21 @@
+# Copy to .dev.vars for local development. Never commit .dev.vars.
+BETTER_AUTH_SECRET=replace-with-32-byte-random-hex
+BETTER_AUTH_URL=http://localhost:5173
+
+# Owner connection strings (used ONLY by local CLI scripts: db:migrate, db:seed, db:setup-connector, tests).
+# Step 07 uses two databases: the shared database for most companies, and the dedicated enterprise database.
+DATABASE_URL=postgresql://owner:<password>@ep-step-07-shared-example.neon.tech/neondb?sslmode=require
+DEDICATED_DATABASE_URL=postgresql://owner:<password>@ep-step-07-enterprise-example.neon.tech/neondb?sslmode=require
+
+# Throwaway Neon test branches (used by npm test / test:db / test:tenancy; never production).
+TEST_DATABASE_URL=postgresql://owner:<password>@ep-test-step-07-shared-example.neon.tech/neondb?sslmode=require
+TEST_ENTERPRISE_DATABASE_URL=postgresql://owner:<password>@ep-test-step-07-enterprise-example.neon.tech/neondb?sslmode=require
+
+# Least-privilege app_connector role connection strings for local `npm run dev` and tests
+# (point at the TEST branches, never production).
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE=postgresql://app_connector:<connector_password>@ep-test-step-07-shared-example.neon.tech/neondb?sslmode=require
+CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=postgresql://app_connector:<connector_password>@ep-test-step-07-enterprise-example.neon.tech/neondb?sslmode=require
+
+# Hyperdrive config ids created with `npx cf hyperdrive create`; cloudflare.config.ts reads these when present.
+HYPERDRIVE_ID=replace-with-shared-hyperdrive-config-id
+HYPERDRIVE_ENTERPRISE_ID=replace-with-enterprise-hyperdrive-config-id
