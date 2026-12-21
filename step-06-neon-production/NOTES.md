@@ -78,8 +78,8 @@ Practice: <!-- Answer all 15 questions on your own first without AI or code open
 
 ## Reflection
 
-- What I learned: Maine Hyperdrive, caching, FORCE RLS aur secure database writes ke bare mein seekha he.
+- What I learned: Mene Hyperdrive, caching, FORCE RLS aur secure database writes ke bare mein seekha he.
 
-- What was hard: Database configuration aur security samajhna mushkil tha, lekin testing aur practice se samajh aa gaya. 
+- What was hard: Database configuration aur security samajh na mushkil tha lekin testing aur practice se samajh aa gaya. 
 
-- What I will learn next: Main database performance, security aur advanced queries ke bare mein mazeed seekna he mujhe.
+- What I will learn next: Main database performance security aur advanced queries ke bare mein mazeed seekna he mujhe.
