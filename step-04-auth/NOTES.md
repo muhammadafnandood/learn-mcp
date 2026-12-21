@@ -3,7 +3,7 @@
 Live server: https://learn-mcp-step-04.nainhas080.workers.dev/mcp
 Route: FDE Hackathon 
 Hours: in class 2 · at home 3.75 · total 5.75
-Defence video: <paste 5-minute defence recording link here>
+Defence video: https://youtu.be/JRXo7hDgpT4?si=1VrF8IL7BBYAmWSB
 
 ## What I built and how to run it
 
