@@ -58,12 +58,12 @@ npm.cmd run deploy                     # cf deploy
 - [x] Live Neon `EXPLAIN (ANALYZE, BUFFERS)` verified (`idx_policy_passages_hnsw` and `idx_products_description_hnsw` exist; planner uses `Bitmap Index Scan on policy_passages_pkey` + `Sort` at small size).
 - [x] Deployed to `https://learn-mcp-step-08.nainhas080.workers.dev` with `AI`, `AUTH_DB`, `SETTINGS_KV`, `HYPERDRIVE`, `HYPERDRIVE_ENTERPRISE`, and `BETTER_AUTH_SECRET` (returns `HTTP 401` unauthenticated, expected for OAuth `/mcp`).
 - [x] Deployed `https://learn-mcp-step-08.nainhas080.workers.dev/mcp` tested in Claude and ChatGPT (cited policy answer, abstention, product search by meaning, and two companies receiving their own rules).
-- [ ] Project defence recorded (up to 5 minutes) and link added below.
+- [x] Project defence recorded (up to 5 minutes) and link added below.
 - [x] Screenshots `claude.png` and `chatgpt.png` saved in this folder.
 
 ## Defence recording
 
-- Link: <!-- Add your <=5 minute project defence video link here -->
+- Link: https://youtu.be/l-FRgk7GevQ?si=r98NhiCnl3DR2wY_
 
 ## Client verification (fill after deploying)
 
