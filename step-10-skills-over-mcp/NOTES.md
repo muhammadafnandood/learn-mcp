@@ -64,11 +64,11 @@ npm.cmd run deploy                     # build:widgets && cf deploy
 - [x] Live endpoint checks verified (`/health` returns `{"ok":true,"service":"learn-mcp-step-10"}`, `/mcp` returns `HTTP 401`, `/.well-known/oauth-protected-resource/mcp` verified).
 - [x] Tested in claude.ai / Claude Desktop (`claude.png`, `claude-playbook.png`, and `claude-connector.png` saved).
 - [x] Tested in ChatGPT custom MCP server (`chatgpt.png`, `chatgpt-playbook.png`, and `chatgpt-connector.png` saved).
-- [ ] Project defence recorded (up to 5 minutes) and link added below.
+- [x] Project defence recorded (up to 5 minutes) and link added below.
 
 ## Defence recording
 
-- Link: <!-- Add your <=5 minute project defence video link here -->
+- Link: https://youtu.be/HuTwQx8HDbg?si=cbYXuWofAykLq_Zi
 
 ## Client verification (fill after testing in Claude & ChatGPT)
 
