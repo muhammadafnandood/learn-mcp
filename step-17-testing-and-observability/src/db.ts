@@ -1,5 +1,4 @@
 import { Client } from "pg";
-import { createTraceContext, withSpan } from "./observability.ts";
 import type { TenantContext } from "./tenant.ts";
 
 export class DatabaseConfigError extends Error {
@@ -45,29 +44,12 @@ export function tenantConnectionString(
  * Hyperdrive connection can never leak one company's tenant context to the next caller.
  */
 export async function withTenantDatabase<T>(
-	ctx: Pick<TenantContext, "orgId" | "databaseBinding"> & {
-		userId?: string;
-		requestId?: string;
-		traceId?: string;
-	},
+	ctx: Pick<TenantContext, "orgId" | "databaseBinding">,
 	runtimeEnv: TenantDatabaseEnv,
 	fn: (client: Client) => Promise<T>,
 ): Promise<T> {
 	const dsn = tenantConnectionString(ctx, runtimeEnv);
-	const trace = ctx.traceId
-		? { traceId: ctx.traceId, spanId: "0000000000000000", requestId: ctx.requestId ?? ctx.orgId }
-		: createTraceContext(ctx.requestId);
-	return withSpan(
-		{
-			component: "db",
-			operation: "tenant_transaction",
-			trace,
-			orgId: ctx.orgId,
-			userId: ctx.userId,
-			meta: { binding: ctx.databaseBinding },
-		},
-		() => runInTenantTransaction(ctx.orgId, dsn, fn),
-	);
+	return runInTenantTransaction(ctx.orgId, dsn, fn);
 }
 
 /**

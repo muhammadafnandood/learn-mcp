@@ -18,15 +18,8 @@ CLOUDFLARE_HYPERDRIVE_LOCAL_CONNECTION_STRING_HYPERDRIVE_ENTERPRISE=postgresql:/
 HYPERDRIVE_ID=replace-with-shared-hyperdrive-config-id
 HYPERDRIVE_ENTERPRISE_ID=replace-with-enterprise-hyperdrive-config-id
 
-# Optional: local embed & eval scripts (`npm run embed`, `npm run eval:retrieval`, `npm run evals`)
+# Optional: local embed & eval scripts (`npm run embed`, `npm run eval:retrieval`)
 # Keep API token named WORKERS_AI_API_TOKEN (never CLOUDFLARE_API_TOKEN) so `cf deploy` uses your CLI login.
 WORKERS_AI_API_TOKEN=
 CLOUDFLARE_ACCOUNT_ID=
 USE_TEST_EMBEDDER=0
-
-# Optional: automated eval script (`npm run evals`) via Claude API + staging MCP server
-ANTHROPIC_API_KEY=
-EVAL_MCP_URL=https://learn-mcp-step-17.<your-subdomain>.workers.dev/mcp
-EVAL_MCP_TOKEN_A=
-EVAL_MCP_TOKEN_B=
-EVAL_MODEL=claude-sonnet-4-20250514

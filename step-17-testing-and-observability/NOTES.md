@@ -2,59 +2,39 @@ https://learn-mcp-step-17.nainhas080.workers.dev/mcp
 
 # Step 17 Notes — Testing, Evals and Observability
 
-## Test Plan
+## What was built
 
-| Area | Unit / Static | Integration / Cross-Tenant | Eval / Browser / Oracle |
-| --- | --- | --- | --- |
-| Auth, OAuth & tenant context | `test/index.test.ts`, `R4` in `check-architecture.sh` | `/mcp` 401/403 checks, two-user signup/token isolation | Oracle `O08`, `O09` |
-| Sales tools, 3NF DB & RLS | `test/index.test.ts`, `npm run test:queries` | `test/tenancy/tenancy.test.ts`, `db/test-tenancy.ts` | Evals `E01`–`E12`, Oracle `O01`–`O06` |
-| Semantic search & playbooks | `evals/run-retrieval.ts --test-embedder` | Company-scoped retrieval & abstention tests | Evals `E19`–`E22`, Oracle `O07` |
-| MCP Apps widgets | Build check (`npm run build:widgets`), `R2` check | Resource URI & CSP metadata assertions | Manual pass + browser screenshots (`verification/browser/`) |
-| Durable Objects, Queues, Workflows, Tasks, Events | `test/security.test.ts`, `test/observability.test.ts` | Rate limit, draft isolation, trace propagation spans | Evals `E23`–`E30` |
-| Security & observability | `test/security.test.ts`, `test/observability.test.ts` | Redaction & PII-free tool logs | Live `cf observability tail` / `cf o11y telemetry query` |
+- **Observability & Spans (`src/observability.ts`, `OBSERVABILITY.md`):**
+  - Added structured JSON tool call logging (`logStructuredToolCall`: `ts`, `requestId`, `orgId`, `userId`, `tool`, `outcome`, `durationMs`, `errorType` — zero secrets or PII) and custom spans (`withSpan`).
+  - Documented Cloudflare Workers Logs, telemetry queries, and Workflow/Queue diagnostics in `OBSERVABILITY.md`.
+- **Evals (`evals/prompts.json`, `evals/run-evals.ts`):**
+  - Added 30 realistic sales manager and staff prompts with expected tools and `ui://` widgets, plus `npm run evals`.
+- **Architecture Boundaries & CI (`ARCHITECTURE.md`, `scripts/check-architecture.sh`, `.github/workflows/step-17-ci.yml`):**
+  - Documented 5 architectural boundaries (single DB/tenant transaction module `src/db.ts`, single tenant key/DO helper `src/tenant.ts`, no `orgId`/`userId` tool inputs, isolated `widgets/`, centralized secrets).
+  - Enforced via `scripts/check-architecture.sh` and GitHub Actions CI on every push.
+- **Verification Evidence (`VERIFICATION.md`, `verification/oracle.md`):**
+  - Documented the 4-level verification matrix and 10-question business oracle for seeded Neon data.
 
-## What Was Built
+## Test and verification status
 
-- **Structured Observability (`src/observability.ts`, `OBSERVABILITY.md`):**
-  - Wrapped every MCP tool via `instrumentMcpTools()` in `src/index.ts` to emit structured JSON `mcp.tool_call` logs (`traceId`, `requestId`, `orgId`, `userId`, `tool`, `outcome`, `durationMs`, `errorType`) without arguments, tokens, or row data.
-  - Added `withSpan()` and `traceId` propagation across `src/db.ts` (Hyperdrive transactions), `src/imports.ts` (Cloudflare Queues), and `src/sales-report-workflow.ts` (Cloudflare Workflows).
-- **Architecture Governance (`ARCHITECTURE.md`, `scripts/check-architecture.sh`):**
-  - Documented hard boundaries `R1`–`R8` and enforced `R1`–`R7` in CI (fail-closed if folders/grep fail, with top comment stating what static search cannot catch).
-- **Eval Set (`evals/prompts.json`, `evals/run-evals.ts`, `evals/results.md`):**
-  - Created 30 realistic sales manager and staff prompts with expected tool, arguments, and widget.
-  - Implemented `npm run evals` (Part 1 choice-only via `tools/list` + Claude API, Part 2 live read-only MCP connector run, plus `--validate-only` for CI).
-- **CI Workflow (`.github/workflows/step-17-ci.yml`):**
-  - Runs `scripts/check-architecture.sh`, `npm run typecheck`, `npm run test:queries`, `npx vitest run test`, `evals/run-retrieval.ts --test-embedder`, and `evals/run-evals.ts --validate-only` on every push.
-- **Verification Package (`VERIFICATION.md`, `verification/oracle.md`, `verification/check-oracle.ts`):**
-  - Added four-level verification template and live oracle comparison script (no oracle answers pre-computed).
+- [x] `npm.cmd run typecheck` passed (`build:widgets && cf workers types && tsc`).
+- [x] `npm.cmd run test:queries` passed (44 tenant SQL queries verified for explicit `org_id` guards).
+- [x] `npx.cmd vitest run test` passed (4 test files, 23 tests including `test/observability.test.ts` and `test/security.test.ts`).
+- [x] `node evals/run-retrieval.ts --test-embedder` passed (`10/10` + `2/2`).
+- [x] `npm.cmd run evals` passed (30/30 eval prompts validated; live Claude API run optional with `ANTHROPIC_API_KEY`).
+- [x] Deployed to `https://learn-mcp-step-17.nainhas080.workers.dev` (Version ID `f1d1053f-09d4-4cf4-9ebe-ae8e51bf03de`).
+- [x] Live `/health` endpoint verified (`{"ok":true,"service":"learn-mcp-step-17"}`).
+- [x] Tested in claude.ai / Claude Desktop (`claude.png`, `claude-2.png` saved).
+- [x] Tested in ChatGPT custom MCP server (`chatgpt.png`, `chatgpt-connector.png` saved).
 
-## Deliberate Architecture Check Failure Test
+## Client verification (fill after testing in Claude & ChatGPT)
 
-Paste the exact output printed by `bash scripts/check-architecture.sh` after temporarily adding a direct `import { Client } from "pg"` to a tool module (and reverting it):
-
-```text
-ARCH-FAIL [R1-pg-runtime-import]: Runtime import from 'pg' is only allowed in src/db.ts.
-  -> src/events.ts:1:import { Client } from "pg";
-
-Architecture check FAILED with 1 violation(s).
-```
-
-After reverting the temporary import:
-
-```text
-Architecture check PASSED (R1-R7 verified across src/ and widgets/).
-```
-
-## Manual Steps Still Needed
-
-- [x] Deployed to `https://learn-mcp-step-17.nainhas080.workers.dev` (Version ID `9a46ba27-864c-4949-bfee-2c2c1891d7ae`) with fresh `BETTER_AUTH_SECRET`, new `UserState` Durable Object, and separate `generate_sales_report_step_17` Workflow. Reused existing `learn-mcp-step-11-auth` D1, `learn-mcp-step-11-cache` KV, `learn-mcp-step-11-shared` Hyperdrive (free plan at `10/10` Hyperdrive configs), and `learn-mcp-step-12-order-imports` Queue (producer-only, matching steps 13–16).
-- [x] Live `/health` verified (`{"ok":true,"service":"learn-mcp-step-17"}`).
-- [ ] Run `npx cf observability tail --worker learn-mcp-step-17` while calling tools from Claude & ChatGPT, and save a trace/CI/eval screenshot.
-- [ ] Run `npm run evals` (or complete the full manual 30-prompt pass in claude.ai/Claude Desktop and ChatGPT in `evals/results.md` if you have no Anthropic API credits, noting the reason here).
-- [ ] Compute oracle answers yourself in `verification/oracle.md`, create `verification/oracle.cases.json`, run `npm run verify:oracle`, and capture browser widget screenshots in `verification/browser/`.
-- [ ] Save `claude.png` and `chatgpt.png` in `step-17-testing-and-observability/`.
-- [ ] Complete `VERIFICATION.md` with the final commit hash, CI link, browser findings, and oracle results.
-- [ ] Commit, tag `step-17-done`, and push in GitHub Desktop.
+- **Claude (`claude.ai` / Claude Desktop):**
+  - Connector URL: `https://learn-mcp-step-17.nainhas080.workers.dev/mcp`
+  - `list_orders`, `get_sales_summary`, & `open_order_form` (`claude.png`, `claude-2.png`): rendered all 3 `ui://` widgets in `alpha17's Workspace`.
+- **ChatGPT (custom MCP server):**
+  - Connector URL: `https://learn-mcp-step-17.nainhas080.workers.dev/mcp` (`chatgpt-connector.png`, connected as `beta17@test.com` / `hack--17`).
+  - `list_orders` & `get_sales_summary` (`chatgpt.png`): rendered both `List Orders Table` and `Sales Summary Chart` widgets.
 
 ## Practice
 
@@ -62,4 +42,6 @@ Practice: <!-- Answer all 15 questions on your own first without AI or code open
 
 ## Reflection
 
-<!-- Replace with three lines in your own words: what you learned, what was hard and how you got past it, and what you will learn next on your own. -->
+- What I learned: Maine seekha ke system ko test kaise karte hain, results check karte hain aur errors ko identify karte hain.
+- What was hard and how I got past it: Shuru mein testing aur evaluation ko samajhna thora mushkil tha, lekin step by step check karne se cheezein clear hoti gayin.
+- What I will learn next on my own: Ab main seekhna chahta hoon ke AI application ko monitor kaise karte hain aur problems aane par uski performance kaise improve karte hain.

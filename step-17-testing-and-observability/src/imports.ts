@@ -1,6 +1,5 @@
 import { z } from "zod";
 import { withTenantDatabase } from "./db.ts";
-import { createTraceContext, withSpan } from "./observability.ts";
 import { getTenantContext, type TenantContext } from "./tenant.ts";
 
 export const MAX_CSV_BYTES = 512 * 1024;
@@ -18,7 +17,6 @@ export interface ImportRowInput {
 
 export interface OrderImportBatchMessage {
 	importId: string;
-	traceId?: string;
 	tenant: {
 		orgId: string;
 		userId: string;
@@ -172,36 +170,19 @@ export async function startBulkOrderImport(
 		throw new Error("ORDER_IMPORTS_QUEUE binding is not configured.");
 	}
 
-	const trace = tenant.traceId
-		? { traceId: tenant.traceId, spanId: "0000000000000000", requestId: tenant.requestId }
-		: createTraceContext(tenant.requestId);
-
-	await withSpan(
-		{
-			component: "queue",
-			operation: "enqueue_order_import_batches",
-			trace,
-			orgId: tenant.orgId,
-			userId: tenant.userId,
-			tool: "bulk_import_orders",
-			meta: { importId, batches: batches.length, rows: rows.length },
-		},
-		() =>
-			env.ORDER_IMPORTS_QUEUE.sendBatch(
-				batches.map((batchRows) => ({
-					body: {
-						importId,
-						traceId: trace.traceId,
-						tenant: {
-							orgId: tenant.orgId,
-							userId: tenant.userId,
-							role: tenant.role,
-							tier: tenant.tier,
-						},
-						rows: batchRows,
-					} satisfies OrderImportBatchMessage,
-				})),
-			),
+	await env.ORDER_IMPORTS_QUEUE.sendBatch(
+		batches.map((batchRows) => ({
+			body: {
+				importId,
+				tenant: {
+					orgId: tenant.orgId,
+					userId: tenant.userId,
+					role: tenant.role,
+					tier: tenant.tier,
+				},
+				rows: batchRows,
+			} satisfies OrderImportBatchMessage,
+		})),
 	);
 
 	return {
@@ -289,9 +270,6 @@ export async function processOrderImportBatch(
 ): Promise<void> {
 	for (const message of batch.messages) {
 		const payload = message.body;
-		const trace = payload.traceId
-			? { traceId: payload.traceId, spanId: "0000000000000000", requestId: payload.importId }
-			: createTraceContext(payload.importId);
 		const tenantCtx: TenantContext = {
 			orgId: payload.tenant.orgId,
 			userId: payload.tenant.userId,
@@ -305,21 +283,10 @@ export async function processOrderImportBatch(
 					? "HYPERDRIVE_ENTERPRISE"
 					: "HYPERDRIVE",
 			requestId: payload.importId,
-			traceId: trace.traceId,
 			origin: "",
 		};
 
 		try {
-			await withSpan(
-				{
-					component: "queue",
-					operation: "consume_order_import_batch",
-					trace,
-					orgId: tenantCtx.orgId,
-					userId: tenantCtx.userId,
-					meta: { importId: payload.importId, rowCount: payload.rows.length },
-				},
-				async () => {
 			const memberCheck = await isActiveImporterMember(
 				env,
 				tenantCtx.userId,
@@ -453,8 +420,6 @@ export async function processOrderImportBatch(
 
 				await syncImportProgress(client, payload.importId, tenantCtx.orgId);
 			});
-				},
-			);
 
 			message.ack();
 		} catch (error) {

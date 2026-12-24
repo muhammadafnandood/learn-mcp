@@ -106,12 +106,6 @@ import {
 	upsertCompanyPlaybook,
 } from "./skills.ts";
 import {
-	buildToolCallLog,
-	createTraceContext,
-	emitStructuredLog,
-	SERVICE_NAME,
-} from "./observability.ts";
-import {
 	getTenantContext,
 	isAdminRole,
 	resolveTenantContext,
@@ -665,74 +659,11 @@ function sanitizeToolError(err: unknown): {
  * Build a fresh McpServer per request so no tool registration or request state
  * leaks across concurrent requests in the same Worker isolate.
  */
-function instrumentMcpTools(server: McpServer): void {
-	const originalRegisterTool = server.registerTool.bind(server) as (
-		...args: unknown[]
-	) => unknown;
-	(server as unknown as { registerTool: (...args: unknown[]) => unknown }).registerTool = (
-		...args: unknown[]
-	) => {
-		const toolName = typeof args[0] === "string" ? args[0] : "unknown";
-		const lastIdx = args.length - 1;
-		const handler = args[lastIdx];
-		if (typeof handler === "function") {
-			args[lastIdx] = async (...handlerArgs: unknown[]) => {
-				const startedAt = Date.now();
-				let tenant: TenantContext | null = null;
-				try {
-					tenant = getTenantContext();
-				} catch {
-					tenant = null;
-				}
-				try {
-					const result = await (handler as (...a: unknown[]) => Promise<unknown>)(...handlerArgs);
-					const isErr = Boolean(
-						result &&
-							typeof result === "object" &&
-							"isError" in result &&
-							(result as { isError?: unknown }).isError,
-					);
-					if (tenant) {
-						const entry = buildToolCallLog({
-							tool: toolName,
-							orgId: tenant.orgId,
-							userId: tenant.userId,
-							requestId: tenant.requestId,
-							traceId: tenant.traceId,
-							outcome: isErr ? "error" : "ok",
-							startedAtMs: startedAt,
-						});
-						emitStructuredLog({ ...entry });
-					}
-					return result;
-				} catch (err) {
-					if (tenant) {
-						const entry = buildToolCallLog({
-							tool: toolName,
-							orgId: tenant.orgId,
-							userId: tenant.userId,
-							requestId: tenant.requestId,
-							traceId: tenant.traceId,
-							outcome: "error",
-							startedAtMs: startedAt,
-							error: err,
-						});
-						emitStructuredLog({ ...entry });
-					}
-					throw err;
-				}
-			};
-		}
-		return originalRegisterTool(...args);
-	};
-}
-
 function createServer(): McpServer {
 	const server = new McpServer({
-		name: SERVICE_NAME,
+		name: "learn-mcp-step-11",
 		version: "1.0.0",
 	});
-	instrumentMcpTools(server);
 
 	// Attach the official MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640)
 	// before connecting. Per-request company scoping and `cacheScope: "private"` are set
@@ -2201,7 +2132,7 @@ export default {
 		}
 
 		if (url.pathname === "/health") {
-			return Response.json({ ok: true, service: SERVICE_NAME });
+			return Response.json({ ok: true, service: "learn-mcp-step-17" });
 		}
 
 		if (url.pathname === "/login") {
@@ -2355,14 +2286,7 @@ export default {
 					}
 
 					try {
-						const trace = createTraceContext();
-						const tenant = await resolveTenantContext(
-							runtimeEnv.AUTH_DB,
-							caller,
-							origin,
-							trace.requestId,
-							trace.traceId,
-						);
+						const tenant = await resolveTenantContext(runtimeEnv.AUTH_DB, caller, origin);
 						return requestAuthStorage.run(auth, () =>
 							userStateNamespaceStorage.run(
 								ctx.exports.UserState as unknown as DurableObjectNamespace<UserState>,
@@ -2370,15 +2294,7 @@ export default {
 							),
 						);
 					} catch (err) {
-						emitStructuredLog({
-							level: "error",
-							event: "tenant.resolve_error",
-							component: "mcp_tool",
-							operation: "resolve_tenant_context",
-							outcome: "error",
-							errorType: err instanceof Error ? err.name : "TenantResolveError",
-							errorMessage: err instanceof Error ? err.message : "Could not resolve tenant context",
-						});
+						console.error("[tenant] could not resolve tenant context");
 						return Response.json(
 							{
 								jsonrpc: "2.0",

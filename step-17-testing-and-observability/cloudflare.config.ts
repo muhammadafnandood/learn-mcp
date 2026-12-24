@@ -45,7 +45,7 @@ const hasConfiguredEnterpriseHyperdrive =
 export default defineConfig({
 	worker: {
 		name: "learn-mcp-step-17",
-		compatibilityDate: "2026-12-24",
+		compatibilityDate: "2026-12-22",
 		entrypoint,
 		exports: {
 			UserState: exports.durableObject({ storage: "sqlite" }),

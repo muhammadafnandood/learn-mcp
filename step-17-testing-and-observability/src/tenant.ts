@@ -12,8 +12,6 @@ export interface TenantContext extends AuthContextInfo {
 	databaseBinding: TenantDatabaseBinding;
 	/** One id per authenticated /mcp request, carried in background envelopes. */
 	requestId: string;
-	/** Trace ID propagated across tool calls, DB transactions, queues, and workflows. */
-	traceId?: string;
 	/** Server origin, used to build invitation accept links. */
 	origin: string;
 }
@@ -26,7 +24,6 @@ export interface TenantEnvelope {
 	orgId: string;
 	userId: string;
 	requestId: string;
-	traceId?: string;
 }
 
 export interface TenantRegistryRow {
@@ -89,13 +86,12 @@ export function tenantObjectName(
 
 /** Build the background-work envelope from the verified tenant context. */
 export function tenantEnvelope(
-	ctx: Pick<TenantContext, "orgId" | "userId" | "requestId" | "traceId">,
+	ctx: Pick<TenantContext, "orgId" | "userId" | "requestId">,
 ): TenantEnvelope {
 	return {
 		orgId: ctx.orgId,
 		userId: ctx.userId,
 		requestId: ctx.requestId,
-		...(ctx.traceId ? { traceId: ctx.traceId } : {}),
 	};
 }
 
@@ -168,14 +164,12 @@ export async function resolveTenantContext(
 	caller: AuthContextInfo,
 	origin: string,
 	requestId: string = crypto.randomUUID(),
-	traceId?: string,
 ): Promise<TenantContext> {
 	const registry = await resolveTenantRegistry(db, caller.orgId);
 	return {
 		...caller,
 		...registry,
 		requestId,
-		...(traceId ? { traceId } : {}),
 		origin,
 	};
 }

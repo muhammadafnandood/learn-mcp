@@ -5,13 +5,11 @@ import {
 } from "cloudflare:workers";
 import { z } from "zod";
 import { withTenantDatabase } from "./db.ts";
-import { createTraceContext, withSpan } from "./observability.ts";
 import { getTenantContext, type TenantContext } from "./tenant.ts";
 
 export interface SalesReportWorkflowParams {
 	runId: string;
 	year: number;
-	traceId?: string;
 	tenant: {
 		orgId: string;
 		userId: string;
@@ -81,7 +79,6 @@ function buildTenantCtx(p: SalesReportWorkflowParams): TenantContext {
 		databaseBinding:
 			p.tenant.tier === "dedicated" ? "HYPERDRIVE_ENTERPRISE" : "HYPERDRIVE",
 		requestId: p.runId,
-		...(p.traceId ? { traceId: p.traceId } : {}),
 		origin: "",
 	};
 }
@@ -122,30 +119,16 @@ export class GenerateSalesReportWorkflow extends WorkflowEntrypoint<
 	): Promise<void> {
 		const params = event.payload;
 		const tenantCtx = buildTenantCtx(params);
-		const trace = params.traceId
-			? { traceId: params.traceId, spanId: "0000000000000000", requestId: params.runId }
-			: createTraceContext(params.runId);
 
 		await step.do("init-report-record", async () => {
-			await withSpan(
-				{
-					component: "workflow",
-					operation: "sales_report.init",
-					trace,
-					orgId: tenantCtx.orgId,
-					userId: tenantCtx.userId,
-					meta: { runId: params.runId, year: params.year },
-				},
-				() =>
-					withTenantDatabase(tenantCtx, this.env, async (client) => {
-						await client.query(
-							`INSERT INTO sales_reports (run_id, org_id, started_by_user_id, year, status, current_step)
-							 VALUES ($1, $2, $3, $4, 'running', 'init-report-record')
-							 ON CONFLICT (run_id) DO NOTHING`,
-							[params.runId, params.tenant.orgId, params.tenant.userId, params.year],
-						);
-					}),
-			);
+			await withTenantDatabase(tenantCtx, this.env, async (client) => {
+				await client.query(
+					`INSERT INTO sales_reports (run_id, org_id, started_by_user_id, year, status, current_step)
+					 VALUES ($1, $2, $3, $4, 'running', 'init-report-record')
+					 ON CONFLICT (run_id) DO NOTHING`,
+					[params.runId, params.tenant.orgId, params.tenant.userId, params.year],
+				);
+			});
 		});
 
 		const computed = await step.do("fetch-and-compute-sales", async () => {
@@ -312,36 +295,19 @@ export async function startSalesReport(
 		throw new Error("SALES_REPORT_WORKFLOW binding is not configured.");
 	}
 
-	const trace = tenant.traceId
-		? { traceId: tenant.traceId, spanId: "0000000000000000", requestId: tenant.requestId }
-		: createTraceContext(tenant.requestId);
-
-	await withSpan(
-		{
-			component: "workflow",
-			operation: "sales_report.create",
-			trace,
-			orgId: tenant.orgId,
-			userId: tenant.userId,
-			tool: "start_sales_report",
-			meta: { runId, year },
+	await env.SALES_REPORT_WORKFLOW.create({
+		id: runId,
+		params: {
+			runId,
+			year,
+			tenant: {
+				orgId: tenant.orgId,
+				userId: tenant.userId,
+				role: tenant.role,
+				tier: tenant.tier,
+			},
 		},
-		() =>
-			env.SALES_REPORT_WORKFLOW.create({
-				id: runId,
-				params: {
-					runId,
-					year,
-					traceId: trace.traceId,
-					tenant: {
-						orgId: tenant.orgId,
-						userId: tenant.userId,
-						role: tenant.role,
-						tier: tenant.tier,
-					},
-				},
-			}),
-	);
+	});
 
 	return {
 		runId,
