@@ -1,0 +1,30 @@
+name: Step 18 CD
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "step-18-deploy-and-test/**"
+  workflow_dispatch:
+
+jobs:
+  test-and-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-18-deploy-and-test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: step-18-deploy-and-test/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run test:queries
+      - run: bash scripts/check-architecture.sh
+      - run: npx vitest run test
+      - run: node evals/run-retrieval.ts --test-embedder
+      - run: npm run evals
+      - run: npm run build
