@@ -1,0 +1,52 @@
+name: Step 17 CI
+
+on:
+  push:
+    paths:
+      - "step-17-testing-and-observability/**"
+      - ".github/workflows/step-17-ci.yml"
+  pull_request:
+    paths:
+      - "step-17-testing-and-observability/**"
+      - ".github/workflows/step-17-ci.yml"
+  workflow_dispatch:
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: step-17-testing-and-observability
+    env:
+      USE_TEST_EMBEDDER: "1"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: step-17-testing-and-observability/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Architecture boundary check
+        run: bash scripts/check-architecture.sh
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Audit tenant SQL queries
+        run: npm run test:queries
+
+      - name: Run unit and integration tests (Workers runtime)
+        run: npx vitest run test
+
+      - name: Run retrieval eval (test embedder)
+        run: node evals/run-retrieval.ts --test-embedder
+
+      - name: Validate 30-prompt eval dataset schema
+        run: node evals/run-evals.ts --validate-only
