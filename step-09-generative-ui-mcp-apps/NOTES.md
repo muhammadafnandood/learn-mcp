@@ -87,8 +87,6 @@ Practice: <!-- Answer all 15 questions on your own first without AI or code open
 
 ## Reflection
 
-<!-- Replace these draft lines with your own words in three lines: what you learned, what was hard and how you got past it, and what you will learn next on your own. -->
-
 - What I learned: Maine MCP Apps ke through interactive UI aur widgets banana seekha he is me.
 
 - What was hard and how I got past it: ChatGPT aur Claude mein widgets test karna thora mushkil tha, lekin practice se samajh aa gaya mujhe.

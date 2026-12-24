@@ -80,8 +80,6 @@ Practice: <!-- Answer all 15 questions on your own first without AI or code open
 
 ## Reflection
 
-<!-- Replace these draft lines with your own words in three lines: what you learned, what was hard and how you got past it, and what you will learn next on your own. -->
-
 - What I learned: Maine Durable Objects se har user ka separate state manage karna seekha.
 
 - What was hard and how I got past it: User state aur storage samajhna thora mushkil tha, lekin testing se samajh aa gaya.

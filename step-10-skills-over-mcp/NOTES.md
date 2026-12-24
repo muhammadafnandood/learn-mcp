@@ -89,8 +89,6 @@ Practice: <!-- Answer all 15 questions on your own first without AI or code open
 
 ## Reflection
 
-<!-- Replace these draft lines with your own words in three lines: what you learned, what was hard and how you got past it, and what you will learn next on your own. -->
-
 - What I learned: Mene MCP skills aur widgets banana aur use karna seekha he is wale me.
 
 - What was hard and how I got past it: Skills ko samajh na thora mushkil tha, lekin practice se seekh liya he .
