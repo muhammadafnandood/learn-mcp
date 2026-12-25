@@ -18,6 +18,10 @@ const TENANT_TABLES = [
 	"public.company_playbooks",
 	"public.policy_documents",
 	"public.policy_passages",
+	"public.suppliers",
+	"public.purchase_orders",
+	"public.purchase_order_items",
+	"public.stock_movements",
 	"staging.flat_sales",
 	"staging.sales_1nf",
 	"staging.orders_2nf",
@@ -90,6 +94,7 @@ export function checkBusinessQueries(
 	retrievalSource = readFileSync(resolve(STEP_ROOT, "src", "retrieval.ts"), "utf8"),
 	skillsSource = readFileSync(resolve(STEP_ROOT, "src", "skills.ts"), "utf8"),
 	playbookSource = readFileSync(resolve(STEP_ROOT, "src", "playbook.ts"), "utf8"),
+	inventorySource = readFileSync(resolve(STEP_ROOT, "src", "inventory.ts"), "utf8"),
 ): QueryAuditResult {
 	const violations: SqlQueryHit[] = [];
 	let checkedQueries = 0;
@@ -99,6 +104,7 @@ export function checkBusinessQueries(
 		{ label: "src/retrieval.ts", source: retrievalSource },
 		{ label: "src/skills.ts", source: skillsSource },
 		{ label: "src/playbook.ts", source: playbookSource },
+		{ label: "src/inventory.ts", source: inventorySource },
 	];
 
 	for (const { source } of sources) {

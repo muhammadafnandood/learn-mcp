@@ -222,7 +222,7 @@ describe("two companies: shared and dedicated isolation, switching, invitations 
 			});
 			expect(toolsRes.status).toBe(200);
 			const tools = toolsRes.payload.result?.tools ?? [];
-			expect(tools.length).toBe(33);
+			expect(tools.length).toBe(42);
 			for (const tool of tools) {
 				for (const key of Object.keys(tool.inputSchema?.properties ?? {})) {
 					expect(

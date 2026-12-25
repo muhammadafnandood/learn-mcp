@@ -134,10 +134,18 @@ export async function getCompanyPlan(
 	}
 
 	const remaining = Math.max(0, planRow.monthlyLimit - usedThisMonth);
+	const nextTier = planRow.planId === "free" ? "pro" : "team";
+	const envRecord = env as unknown as Record<string, string | undefined>;
+	const configuredBaseUrl =
+		nextTier === "pro"
+			? envRecord.STRIPE_PRO_CHECKOUT_URL?.trim()
+			: envRecord.STRIPE_TEAM_CHECKOUT_URL?.trim();
 	const upgradeUrl =
 		hideUpgradeUrl || planRow.planId === "team"
 			? null
-			: `https://checkout.stripe.com/pay/stockroom-${planRow.planId === "free" ? "pro" : "team"}?client_reference_id=${encodeURIComponent(tenant.orgId)}`;
+			: configuredBaseUrl
+				? `${configuredBaseUrl}${configuredBaseUrl.includes("?") ? "&" : "?"}client_reference_id=${encodeURIComponent(tenant.orgId)}`
+				: `https://checkout.stripe.com/pay/stockroom-${nextTier}?client_reference_id=${encodeURIComponent(tenant.orgId)}`;
 
 	return {
 		orgId: tenant.orgId,

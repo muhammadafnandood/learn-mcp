@@ -125,8 +125,32 @@ export function useMcpWidget<TData>(widgetName: string): McpWidgetState<TData> {
 			name: string,
 			args: Record<string, unknown>,
 		): Promise<{ data: TResult | null; error: string | null }> => {
-			if (!app) {
-				return { data: null, error: "Widget is not connected to the host yet." };
+			if (!app || !isConnected) {
+				try {
+					const response = await fetch("/api/app/call", {
+						method: "POST",
+						headers: { "Content-Type": "application/json" },
+						credentials: "same-origin",
+						body: JSON.stringify({ tool: name, args }),
+					});
+					const json = (await response.json().catch(() => null)) as {
+						ok?: boolean;
+						result?: TResult;
+						error?: string;
+					} | null;
+					if (!response.ok || !json?.ok) {
+						return {
+							data: null,
+							error: json?.error ?? `Request failed (${response.status})`,
+						};
+					}
+					return { data: json.result ?? null, error: null };
+				} catch (err) {
+					return {
+						data: null,
+						error: err instanceof Error ? err.message : "Could not call backend API.",
+					};
+				}
 			}
 			try {
 				const raw = (await app.callServerTool({
@@ -145,7 +169,7 @@ export function useMcpWidget<TData>(widgetName: string): McpWidgetState<TData> {
 				};
 			}
 		},
-		[app],
+		[app, isConnected],
 	);
 
 	const sendChatMessage = useCallback(

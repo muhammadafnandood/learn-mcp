@@ -25,6 +25,9 @@ export async function seedOrganizationSales(
 	orders: number;
 	orderItems: number;
 	flatSales: number;
+	suppliers: number;
+	stockMovements: number;
+	purchaseOrders: number;
 }> {
 	const cleanTarget = targetOrgId.trim();
 	if (!cleanTarget) {
@@ -231,6 +234,63 @@ export async function seedOrganizationSales(
 			itemsInserted += res.rowCount ?? 0;
 		}
 
+		const defaultSuppliers = [
+			{ id: "SUP-KHI-01", name: "Indus Grain & Staples Pvt Ltd", email: "orders@indusgrain.pk", lead: 2 },
+			{ id: "SUP-LHE-02", name: "Punjab Edible Oils & Dairy", email: "dispatch@punjaboils.pk", lead: 4 },
+			{ id: "SUP-ISB-03", name: "Northern Tea & Beverages Co.", email: "supply@northerntea.pk", lead: 3 },
+		];
+		let suppliersInserted = 0;
+		for (const sup of defaultSuppliers) {
+			const res = await client.query(
+				`INSERT INTO public.suppliers (org_id, supplier_id, name, contact_email, lead_time_days)
+				 VALUES ($1, $2, $3, $4, $5)
+				 ON CONFLICT (org_id, supplier_id) DO NOTHING`,
+				[cleanTarget, sup.id, sup.name, sup.email, sup.lead],
+			);
+			suppliersInserted += res.rowCount ?? 0;
+		}
+
+		let movementsInserted = 0;
+		for (let i = 0; i < prodRows.length; i += 1) {
+			const prod = prodRows[i]!;
+			const delta = i % 3 === 0 ? -16 : i % 3 === 1 ? 15 : -8;
+			const movId = `MOV-SEED-${cleanTarget.slice(0, 8)}-${prod.product_id}`;
+			const res = await client.query(
+				`INSERT INTO public.stock_movements (movement_id, org_id, product_id, delta, reason)
+				 VALUES ($1, $2, $3, $4, $5)
+				 ON CONFLICT (movement_id) DO NOTHING`,
+				[
+					movId,
+					cleanTarget,
+					prod.product_id,
+					delta,
+					delta < 0 ? "Initial outbound stock allocation (seed)" : "Initial warehouse restock (seed)",
+				],
+			);
+			movementsInserted += res.rowCount ?? 0;
+		}
+
+		let posInserted = 0;
+		const firstProd = prodRows[0];
+		if (firstProd) {
+			const seedPoId = `PO-SEED-${cleanTarget.slice(0, 8).toUpperCase()}-01`;
+			const unitCost = Math.round(Number(firstProd.catalog_price) * 0.8);
+			const qty = 25;
+			const poRes = await client.query(
+				`INSERT INTO public.purchase_orders (po_id, org_id, supplier_id, status, total_pkr, notes, created_by_user_id)
+				 VALUES ($1, $2, $3, 'submitted', $4, $5, 'seed-system')
+				 ON CONFLICT (po_id) DO NOTHING`,
+				[seedPoId, cleanTarget, "SUP-KHI-01", unitCost * qty, "Initial seeded restock order"],
+			);
+			posInserted += poRes.rowCount ?? 0;
+			await client.query(
+				`INSERT INTO public.purchase_order_items (po_id, org_id, line_no, product_id, quantity, unit_cost_pkr, received_quantity)
+				 VALUES ($1, $2, 1, $3, $4, $5::numeric, 0)
+				 ON CONFLICT (org_id, po_id, line_no) DO NOTHING`,
+				[seedPoId, cleanTarget, firstProd.product_id, qty, unitCost],
+			);
+		}
+
 		await client.query("COMMIT");
 		return {
 			categories: catsInserted,
@@ -239,6 +299,9 @@ export async function seedOrganizationSales(
 			orders: ordsInserted,
 			orderItems: itemsInserted,
 			flatSales: flatInserted,
+			suppliers: suppliersInserted,
+			stockMovements: movementsInserted,
+			purchaseOrders: posInserted,
 		};
 	} catch (error) {
 		await client.query("ROLLBACK");

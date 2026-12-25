@@ -7,17 +7,20 @@ const BASE_STYLES = `
 		place-items: center;
 		padding: 24px;
 		font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
-		background: #0f172a;
+		background: radial-gradient(circle at 20% 20%, rgba(37, 99, 235, 0.22), transparent 45%),
+			radial-gradient(circle at 80% 80%, rgba(6, 182, 212, 0.16), transparent 45%),
+			#0b1120;
 		color: #e2e8f0;
 	}
 	.card {
 		width: 100%;
-		max-width: 420px;
-		background: #1e293b;
-		border: 1px solid #334155;
-		border-radius: 12px;
-		padding: 24px;
-		box-shadow: 0 20px 40px rgba(0, 0, 0, 0.35);
+		max-width: 440px;
+		background: rgba(30, 41, 59, 0.92);
+		backdrop-filter: blur(12px);
+		border: 1px solid rgba(148, 163, 184, 0.2);
+		border-radius: 16px;
+		padding: 28px;
+		box-shadow: 0 24px 48px rgba(0, 0, 0, 0.45);
 	}
 	h1 { margin: 0 0 8px; font-size: 1.25rem; }
 	p { margin: 0 0 16px; color: #94a3b8; font-size: 0.92rem; line-height: 1.45; }
@@ -123,6 +126,9 @@ export function renderLoginPage(): Response {
 
 			<div id="error-box" class="error"></div>
 			<button type="submit" id="submit-btn" class="primary">Sign in</button>
+			<button type="button" id="demo-btn" class="secondary hidden" style="margin-top: 10px;">
+				Open Local Demo Workspace (1-Click)
+			</button>
 		</form>
 	</main>
 
@@ -149,6 +155,19 @@ export function renderLoginPage(): Response {
 
 		tabSignin.addEventListener("click", () => setMode("signin"));
 		tabSignup.addEventListener("click", () => setMode("signup"));
+
+		const demoBtn = document.getElementById("demo-btn");
+		if (demoBtn && (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1")) {
+			demoBtn.classList.remove("hidden");
+			demoBtn.addEventListener("click", async () => {
+				demoBtn.disabled = true;
+				demoBtn.textContent = "Opening Demo Workspace...";
+				document.getElementById("email").value = "demo@stockroom.local";
+				document.getElementById("password").value = "DemoPassword123!";
+				setMode("signin");
+				form.requestSubmit();
+			});
+		}
 
 		form.addEventListener("submit", async (e) => {
 			e.preventDefault();
@@ -180,10 +199,10 @@ export function renderLoginPage(): Response {
 				const next = new URLSearchParams(window.location.search).get("next");
 				if (next && next.startsWith("/") && !next.startsWith("//")) {
 					window.location.assign(next);
-				} else if (window.location.search) {
+				} else if (window.location.search && new URLSearchParams(window.location.search).has("client_id")) {
 					window.location.assign("/api/auth/oauth2/authorize" + window.location.search);
 				} else {
-					submitBtn.textContent = "Signed in";
+					window.location.assign("/");
 				}
 			} catch (err) {
 				errorBox.textContent = err instanceof Error ? err.message : "Network error.";
@@ -230,6 +249,7 @@ export function renderSelectCompanyPage(): Response {
 		<div id="error-box" class="error"></div>
 
 		<button type="button" id="continue-btn" class="primary">Continue</button>
+		<button type="button" id="signout-btn" class="secondary" style="margin-top: 10px;">Sign out</button>
 	</main>
 
 	<script>
@@ -297,6 +317,13 @@ export function renderSelectCompanyPage(): Response {
 					}
 				}
 
+				const isOAuthFlow = params.has("client_id") || params.has("redirect_uri") || params.has("response_type");
+				if (!isOAuthFlow) {
+					const next = params.get("next");
+					window.location.assign(next && next.startsWith("/") && !next.startsWith("//") ? next : "/");
+					return;
+				}
+
 				const res = await fetch("/api/auth/oauth2/continue", {
 					method: "POST",
 					headers: { "Content-Type": "application/json" },
@@ -318,6 +345,20 @@ export function renderSelectCompanyPage(): Response {
 				continueBtn.disabled = false;
 			}
 		});
+
+		const signoutBtn = document.getElementById("signout-btn");
+		if (signoutBtn) {
+			signoutBtn.addEventListener("click", async () => {
+				signoutBtn.disabled = true;
+				await fetch("/api/auth/sign-out", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					credentials: "same-origin",
+					body: "{}",
+				}).catch(() => null);
+				window.location.assign("/login?next=%2F");
+			});
+		}
 
 		loadSessionAndOrgs().catch((err) => {
 			showError(err instanceof Error ? err.message : "Failed to load companies.");
@@ -455,6 +496,20 @@ export function renderConsentPage(): Response {
 
 		allowBtn.addEventListener("click", () => submitConsent(true));
 		denyBtn.addEventListener("click", () => submitConsent(false));
+
+		const signoutBtn = document.getElementById("signout-btn");
+		if (signoutBtn) {
+			signoutBtn.addEventListener("click", async () => {
+				signoutBtn.disabled = true;
+				await fetch("/api/auth/sign-out", {
+					method: "POST",
+					headers: { "Content-Type": "application/json" },
+					credentials: "same-origin",
+					body: "{}",
+				}).catch(() => null);
+				window.location.assign("/login?next=%2F");
+			});
+		}
 
 		loadSessionAndOrgs().catch((err) => {
 			showError(err instanceof Error ? err.message : "Failed to load session.");

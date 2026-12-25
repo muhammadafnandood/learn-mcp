@@ -134,12 +134,39 @@ import {
 } from "./billing.ts";
 export { CompanyUsage };
 import {
+	adjustStock,
+	AdjustStockOutputSchema,
+	AdjustStockSchema,
 	createPurchaseOrder,
 	CreatePurchaseOrderOutputSchema,
 	CreatePurchaseOrderSchema,
+	createSupplier,
+	CreateSupplierOutputSchema,
+	CreateSupplierSchema,
+	getInventoryAnalytics,
+	GetProductDetailOutputSchema,
+	GetProductDetailSchema,
+	getProductDetail,
+	getPurchaseOrder,
+	GetPurchaseOrderOutputSchema,
+	GetPurchaseOrderSchema,
+	InventoryAnalyticsOutputSchema,
+	listPurchaseOrders,
+	ListPurchaseOrdersOutputSchema,
+	ListPurchaseOrdersSchema,
 	listStockLevels,
 	ListStockOutputSchema,
 	ListStockSchema,
+	listStockMovements,
+	ListStockMovementsOutputSchema,
+	ListStockMovementsSchema,
+	listSuppliers,
+	ListSuppliersOutputSchema,
+	ListSuppliersSchema,
+	seedDemoCatalogForTenant,
+	updatePurchaseOrderStatus,
+	UpdatePurchaseOrderStatusOutputSchema,
+	UpdatePurchaseOrderStatusSchema,
 } from "./inventory.ts";
 import { KPI_DASHBOARD_HTML, MY_PLAN_HTML, ORDER_FORM_HTML, ORDERS_TABLE_HTML, SALES_CHART_HTML, STOCK_TABLE_HTML, TASK_STATUS_HTML } from "./widgets.generated.ts";
 
@@ -2280,7 +2307,7 @@ function createServer(): McpServer {
 		"list_stock",
 		{
 			description:
-				"List current stock levels for all products in the signed-in company's inventory and flag low-stock SKUs.",
+				"List current stock levels for all products in the signed-in company's inventory, filter by search/category/low-stock, and flag SKUs needing reorder.",
 			inputSchema: ListStockSchema,
 			outputSchema: ListStockOutputSchema,
 			annotations: {
@@ -2296,13 +2323,186 @@ function createServer(): McpServer {
 				},
 			},
 		},
-		async ({ lowStockThreshold }) => {
-			const result = await listStockLevels(env, lowStockThreshold);
+		async (args) => {
+			const result = await listStockLevels(env, args);
 			return {
 				content: [
 					{
 						type: "text",
-						text: `Inventory check: ${result.items.length} product(s), ${result.lowStockCount} low-stock SKU(s).`,
+						text: `Inventory check: ${result.items.length} product(s), ${result.lowStockCount} low-stock SKU(s), total value PKR ${result.totalInventoryValuePkr.toLocaleString()}.`,
+					},
+				],
+				structuredContent: result,
+			};
+		},
+	);
+
+	registerAppTool(
+		server,
+		"get_inventory_analytics",
+		{
+			description:
+				"Get Stockroom inventory KPIs, category valuation breakdown, open purchase orders count, and low-stock alerts for the signed-in company.",
+			inputSchema: z.object({}).strict(),
+			outputSchema: InventoryAnalyticsOutputSchema,
+			annotations: {
+				title: "Inventory Analytics & KPIs",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+			_meta: {
+				ui: {
+					resourceUri: "ui://stockroom/stock-table.html",
+				},
+			},
+		},
+		async () => {
+			const result = await getInventoryAnalytics(env);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Stockroom KPIs: ${result.kpis.totalProducts} SKUs (${result.kpis.totalUnitsOnHand} units, PKR ${result.kpis.totalInventoryValuePkr.toLocaleString()}), ${result.kpis.lowStockCount} low-stock alert(s), ${result.kpis.openPoCount} open PO(s).`,
+					},
+				],
+				structuredContent: result,
+			};
+		},
+	);
+
+	registerAppTool(
+		server,
+		"get_product_detail",
+		{
+			description:
+				"Inspect a single product's current stock on hand, reorder point, valuation, and recent stock movements.",
+			inputSchema: GetProductDetailSchema,
+			outputSchema: GetProductDetailOutputSchema,
+			annotations: {
+				title: "Get Product Stock Detail",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+			_meta: {
+				ui: {
+					resourceUri: "ui://stockroom/stock-table.html",
+				},
+			},
+		},
+		async ({ productId }) => {
+			try {
+				const detail = await getProductDetail(env, productId);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `${detail.name} (${detail.productId}): ${detail.stockOnHand} on hand (reorder point ${detail.reorderPoint}), unit price PKR ${detail.unitPricePkr.toLocaleString()}.`,
+						},
+					],
+					structuredContent: detail,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"adjust_stock",
+		{
+			description:
+				"Record a signed stock movement (+ or -) for a product in the signed-in company's inventory and optionally update its reorder point.",
+			inputSchema: AdjustStockSchema,
+			outputSchema: AdjustStockOutputSchema,
+			annotations: {
+				title: "Adjust Product Stock",
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: false,
+				openWorldHint: false,
+			},
+		},
+		async (input) => {
+			const limited = await enforceWriteRateLimit(getUserStateNamespace(), getTenantContext());
+			if (limited) return limited;
+			try {
+				const result = await adjustStock(env, input);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Recorded movement ${result.movementId} (${result.delta > 0 ? `+${result.delta}` : result.delta}) for ${result.productName}. New stock on hand: ${result.stockOnHand}.`,
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"list_stock_movements",
+		{
+			description:
+				"List recent stock movements (receipts, adjustments, outbound allocations) for the signed-in company or a specific product.",
+			inputSchema: ListStockMovementsSchema,
+			outputSchema: ListStockMovementsOutputSchema,
+			annotations: {
+				title: "List Stock Movements",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async (args) => {
+			const result = await listStockMovements(env, args);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Found ${result.count} stock movement(s).`,
+					},
+				],
+				structuredContent: result,
+			};
+		},
+	);
+
+	registerAppTool(
+		server,
+		"list_suppliers",
+		{
+			description:
+				"List suppliers for the signed-in company along with lead times, open PO counts, and total spend.",
+			inputSchema: ListSuppliersSchema,
+			outputSchema: ListSuppliersOutputSchema,
+			annotations: {
+				title: "List Suppliers",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+			_meta: {
+				ui: {
+					resourceUri: "ui://stockroom/stock-table.html",
+				},
+			},
+		},
+		async (args) => {
+			const result = await listSuppliers(env, args);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Found ${result.count} supplier(s) for your company.`,
 					},
 				],
 				structuredContent: result,
@@ -2311,10 +2511,45 @@ function createServer(): McpServer {
 	);
 
 	server.registerTool(
+		"create_supplier",
+		{
+			description:
+				"Create or update a supplier in the signed-in company's directory.",
+			inputSchema: CreateSupplierSchema,
+			outputSchema: CreateSupplierOutputSchema,
+			annotations: {
+				title: "Create or Update Supplier",
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+		},
+		async (input) => {
+			const limited = await enforceWriteRateLimit(getUserStateNamespace(), getTenantContext());
+			if (limited) return limited;
+			try {
+				const result = await createSupplier(env, input);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Saved supplier ${result.supplier.name} (${result.supplier.supplierId}, ${result.supplier.leadTimeDays}d lead time).`,
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
 		"create_purchase_order",
 		{
 			description:
-				"Create a purchase order for a supplier in the signed-in company's workspace.",
+				"Create a purchase order (single-item or multi-line) for a supplier in the signed-in company's workspace.",
 			inputSchema: CreatePurchaseOrderSchema,
 			outputSchema: CreatePurchaseOrderOutputSchema,
 			annotations: {
@@ -2334,7 +2569,7 @@ function createServer(): McpServer {
 					content: [
 						{
 							type: "text",
-							text: `Created purchase order ${po.poId} for supplier ${po.supplierId} (PKR ${po.totalPkr.toLocaleString()}).`,
+							text: `Created purchase order ${po.poId} for ${po.supplierName} (${po.lineCount} line(s), PKR ${po.totalPkr.toLocaleString()}).`,
 						},
 					],
 					structuredContent: po,
@@ -2345,6 +2580,115 @@ function createServer(): McpServer {
 					isError: true,
 					content: [{ type: "text", text: message }],
 				};
+			}
+		},
+	);
+
+	registerAppTool(
+		server,
+		"list_purchase_orders",
+		{
+			description:
+				"List purchase orders for the signed-in company, optionally filtered by status or search text.",
+			inputSchema: ListPurchaseOrdersSchema,
+			outputSchema: ListPurchaseOrdersOutputSchema,
+			annotations: {
+				title: "List Purchase Orders",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+			_meta: {
+				ui: {
+					resourceUri: "ui://stockroom/stock-table.html",
+				},
+			},
+		},
+		async (args) => {
+			const result = await listPurchaseOrders(env, args);
+			return {
+				content: [
+					{
+						type: "text",
+						text: `Found ${result.count} purchase order(s).`,
+					},
+				],
+				structuredContent: result,
+			};
+		},
+	);
+
+	registerAppTool(
+		server,
+		"get_purchase_order",
+		{
+			description:
+				"Inspect a purchase order's supplier info, status, and line items.",
+			inputSchema: GetPurchaseOrderSchema,
+			outputSchema: GetPurchaseOrderOutputSchema,
+			annotations: {
+				title: "Get Purchase Order Details",
+				readOnlyHint: true,
+				destructiveHint: false,
+				idempotentHint: true,
+				openWorldHint: false,
+			},
+			_meta: {
+				ui: {
+					resourceUri: "ui://stockroom/stock-table.html",
+				},
+			},
+		},
+		async ({ poId }) => {
+			try {
+				const po = await getPurchaseOrder(env, poId);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `PO ${po.poId} (${po.status}) for ${po.supplierName}: ${po.items.length} line(s), PKR ${po.totalPkr.toLocaleString()}.`,
+						},
+					],
+					structuredContent: po,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
+			}
+		},
+	);
+
+	server.registerTool(
+		"update_purchase_order_status",
+		{
+			description:
+				"Transition a purchase order status (submitted, approved, received, cancelled). Marking as 'received' automatically records incoming stock movements for all line items.",
+			inputSchema: UpdatePurchaseOrderStatusSchema,
+			outputSchema: UpdatePurchaseOrderStatusOutputSchema,
+			annotations: {
+				title: "Update Purchase Order Status",
+				readOnlyHint: false,
+				destructiveHint: false,
+				idempotentHint: false,
+				openWorldHint: false,
+			},
+		},
+		async (input) => {
+			const limited = await enforceWriteRateLimit(getUserStateNamespace(), getTenantContext());
+			if (limited) return limited;
+			try {
+				const result = await updatePurchaseOrderStatus(env, input);
+				return {
+					content: [
+						{
+							type: "text",
+							text: `Updated PO ${result.poId} from ${result.previousStatus} to ${result.status}${result.stockMovementsCreated > 0 ? ` and recorded ${result.stockMovementsCreated} stock receipt(s)` : ""}.`,
+						},
+					],
+					structuredContent: result,
+				};
+			} catch (err) {
+				return sanitizeToolError(err);
 			}
 		},
 	);
@@ -2622,6 +2966,202 @@ export default {
 			);
 
 			return withPublicCors(await protectedHandler(request));
+		}
+
+		if (url.pathname === "/" || url.pathname === "/app") {
+			const session = await auth.api.getSession({ headers: request.headers });
+			if (!session?.user) {
+				const next = encodeURIComponent(`${url.pathname}${url.search}`);
+				return Response.redirect(`${origin}/login?next=${next}`, 302);
+			}
+			const activeOrgId =
+				(session.session as { activeOrganizationId?: string | null } | undefined)
+					?.activeOrganizationId ?? undefined;
+			const caller = await resolveVerifiedCaller(runtimeEnv.AUTH_DB, {
+				sub: session.user.id,
+				...(activeOrgId ? { org_id: activeOrgId } : {}),
+			});
+			if (!caller) {
+				return Response.redirect(`${origin}/select-company?next=${encodeURIComponent(url.pathname)}`, 302);
+			}
+			return new Response(STOCK_TABLE_HTML, {
+				status: 200,
+				headers: {
+					"Content-Type": "text/html; charset=utf-8",
+					"Cache-Control": "no-store",
+				},
+			});
+		}
+
+		if (url.pathname === "/api/app/bootstrap" || url.pathname === "/api/app/call") {
+			const session = await auth.api.getSession({ headers: request.headers });
+			if (!session?.user) {
+				return Response.json({ ok: false, error: "Authentication required." }, { status: 401 });
+			}
+			const activeOrgId =
+				(session.session as { activeOrganizationId?: string | null } | undefined)
+					?.activeOrganizationId ?? undefined;
+			const caller = await resolveVerifiedCaller(runtimeEnv.AUTH_DB, {
+				sub: session.user.id,
+				...(activeOrgId ? { org_id: activeOrgId } : {}),
+			});
+			if (!caller) {
+				return Response.json({ ok: false, error: "No active company workspace found." }, { status: 403 });
+			}
+
+			try {
+				const tenant = await resolveTenantContext(runtimeEnv.AUTH_DB, caller, origin);
+				const doNs = ctx.exports.UserState as unknown as DurableObjectNamespace<UserState>;
+
+				return await requestAuthStorage.run(auth, () =>
+					userStateNamespaceStorage.run(doNs, () =>
+						tenantStorage.run(tenant, async () => {
+							if (url.pathname === "/api/app/bootstrap" && request.method === "GET") {
+								const [analytics, stock, purchaseOrders, suppliers, movements, plan] =
+									await Promise.all([
+										getInventoryAnalytics(runtimeEnv),
+										listStockLevels(runtimeEnv, {}),
+										listPurchaseOrders(runtimeEnv, {}),
+										listSuppliers(runtimeEnv, {}),
+										listStockMovements(runtimeEnv, { limit: 25 }),
+										getCompanyPlan(runtimeEnv),
+									]);
+								return Response.json({
+									ok: true,
+									workspace: {
+										orgId: tenant.orgId,
+										companyName: tenant.orgName,
+										role: tenant.role,
+										userEmail: tenant.email ?? session.user.email ?? "",
+									},
+									analytics,
+									stock,
+									purchaseOrders,
+									suppliers,
+									movements,
+									plan,
+								});
+							}
+
+							if (url.pathname === "/api/app/call" && request.method === "POST") {
+								const body = (await request.json().catch(() => null)) as {
+									tool?: string;
+									args?: Record<string, unknown>;
+								} | null;
+								const tool = body?.tool ?? "";
+								const rawArgs = body?.args ?? {};
+
+								const runWrite = async <T>(fn: () => Promise<T>) => {
+									const limited = await enforceWriteRateLimit(doNs, tenant);
+									if (limited) {
+										const text =
+											limited.content[0] && "text" in limited.content[0]
+												? String(limited.content[0].text)
+												: "Rate limit exceeded.";
+										return Response.json({ ok: false, error: text }, { status: 429 });
+									}
+									return Response.json({ ok: true, result: await fn() });
+								};
+
+								switch (tool) {
+									case "list_stock":
+										return Response.json({
+											ok: true,
+											result: await listStockLevels(
+												runtimeEnv,
+												ListStockSchema.parse(rawArgs),
+											),
+										});
+									case "get_inventory_analytics":
+										return Response.json({
+											ok: true,
+											result: await getInventoryAnalytics(runtimeEnv),
+										});
+									case "get_product_detail":
+										return Response.json({
+											ok: true,
+											result: await getProductDetail(
+												runtimeEnv,
+												GetProductDetailSchema.parse(rawArgs).productId,
+											),
+										});
+									case "adjust_stock":
+										return await runWrite(() =>
+											adjustStock(runtimeEnv, AdjustStockSchema.parse(rawArgs)),
+										);
+									case "list_stock_movements":
+										return Response.json({
+											ok: true,
+											result: await listStockMovements(
+												runtimeEnv,
+												ListStockMovementsSchema.parse(rawArgs),
+											),
+										});
+									case "list_suppliers":
+										return Response.json({
+											ok: true,
+											result: await listSuppliers(
+												runtimeEnv,
+												ListSuppliersSchema.parse(rawArgs),
+											),
+										});
+									case "create_supplier":
+										return await runWrite(() =>
+											createSupplier(runtimeEnv, CreateSupplierSchema.parse(rawArgs)),
+										);
+									case "create_purchase_order":
+										return await runWrite(() =>
+											createPurchaseOrder(
+												runtimeEnv,
+												CreatePurchaseOrderSchema.parse(rawArgs),
+											),
+										);
+									case "list_purchase_orders":
+										return Response.json({
+											ok: true,
+											result: await listPurchaseOrders(
+												runtimeEnv,
+												ListPurchaseOrdersSchema.parse(rawArgs),
+											),
+										});
+									case "get_purchase_order":
+										return Response.json({
+											ok: true,
+											result: await getPurchaseOrder(
+												runtimeEnv,
+												GetPurchaseOrderSchema.parse(rawArgs).poId,
+											),
+										});
+									case "update_purchase_order_status":
+										return await runWrite(() =>
+											updatePurchaseOrderStatus(
+												runtimeEnv,
+												UpdatePurchaseOrderStatusSchema.parse(rawArgs),
+											),
+										);
+									case "get_my_plan":
+										return Response.json({
+											ok: true,
+											result: await getCompanyPlan(runtimeEnv),
+										});
+									case "seed_demo_catalog":
+										return await runWrite(() => seedDemoCatalogForTenant(runtimeEnv));
+									default:
+										return Response.json(
+											{ ok: false, error: `Unknown tool "${tool}".` },
+											{ status: 400 },
+										);
+								}
+							}
+
+							return Response.json({ ok: false, error: "Method not allowed." }, { status: 405 });
+						}),
+					),
+				);
+			} catch (err) {
+				const message = err instanceof Error ? err.message : "Request failed.";
+				return Response.json({ ok: false, error: message }, { status: 400 });
+			}
 		}
 
 		return new Response("Not found. Connect an MCP client to /mcp.", { status: 404 });
