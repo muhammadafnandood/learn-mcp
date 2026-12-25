@@ -39,8 +39,8 @@ flowchart LR
 - [x] Live `/health` endpoint verified (`{"ok":true,"service":"learn-mcp-step-21"}`).
 - [x] Tested in claude.ai / Claude Desktop (`claude.png`, `claude-connector.png` saved).
 - [x] Tested in ChatGPT custom MCP server (`chatgpt.png`, `chatgpt-connector.png` saved).
-- [ ] Project defence recorded (up to 5 minutes) and link added below.
-  - Link: <!-- Add your <=5 minute project defence video link here -->
+- [x] Project defence recorded (up to 5 minutes) and link added below.
+  - Link: https://youtu.be/vMTH-knB5Sg?si=i-MikCqiJXJBlEr0
 
 ## Client verification (fill after testing in Claude & ChatGPT)
 
