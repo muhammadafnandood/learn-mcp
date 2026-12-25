@@ -19,8 +19,8 @@
 - [x] Live `/health` endpoint verified (`{"ok":true,"service":"learn-mcp-step-15"}`).
 - [x] Tested in claude.ai / Claude Desktop (`claude.png` saved).
 - [x] Tested in ChatGPT custom MCP server (`chatgpt.png`, `chatgpt-2.png` saved).
-- [ ] Project defence recorded (up to 5 minutes) and link added below.
-  - Link: <!-- Add your <=5 minute project defence video link here -->
+- [x] Project defence recorded (up to 5 minutes) and link added below.
+  - Link: https://youtu.be/4o-7k5UYACw?si=RaD33ZF9SWd3KL1s
 
 ## Client verification (fill after testing in Claude & ChatGPT)
 
