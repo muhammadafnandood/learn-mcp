@@ -20,8 +20,8 @@ https://learn-mcp-step-18-prod.nainhas080.workers.dev/mcp
 - [x] Deployed staging (`learn-mcp-step-18-staging`).
 - [x] Tested in claude.ai / Claude Desktop (`claude.png`, `claude-connector.png` saved).
 - [x] Tested in ChatGPT custom MCP server (`chatgpt.png`, `chatgpt-2.png` saved).
-- [ ] Project defence recorded (up to 5 minutes) and link added below.
-  - Link: <!-- Add your <=5 minute project defence video link here -->
+- [x] Project defence recorded (up to 5 minutes) and link added below.
+  - Link: https://youtu.be/ZnpTRbFckog?si=7ihENMhx70-6cVZu
 
 ## Client verification (fill after testing in Claude & ChatGPT)
 
