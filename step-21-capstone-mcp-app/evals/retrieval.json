@@ -1,0 +1,77 @@
+{
+  "policyThreshold": 0.42,
+  "questions": [
+    {
+      "id": "alpha-1",
+      "company": "alpha",
+      "query": "Can I give a 10% discount without asking my manager?",
+      "expected": { "documentId": "discounts.md", "lineNo": 2 }
+    },
+    {
+      "id": "alpha-2",
+      "company": "alpha",
+      "query": "Do new first-time buyers get a promotional rebate?",
+      "expected": { "documentId": "discounts.md", "lineNo": 3 }
+    },
+    {
+      "id": "alpha-3",
+      "company": "alpha",
+      "query": "What is our returns rule for opened food or dairy items?",
+      "expected": { "documentId": "returns.md", "lineNo": 3 }
+    },
+    {
+      "id": "alpha-4",
+      "company": "alpha",
+      "query": "How many days does a customer have to return a sealed unopened package?",
+      "expected": { "documentId": "returns.md", "lineNo": 2 }
+    },
+    {
+      "id": "alpha-5",
+      "company": "alpha",
+      "query": "What happens when a wholesale account has an overdue invoice past 30 days?",
+      "expected": { "documentId": "credit.md", "lineNo": 3 }
+    },
+    {
+      "id": "alpha-6",
+      "company": "alpha",
+      "query": "What is the office Wi-Fi password and parking gate code?",
+      "expected": "abstain"
+    },
+    {
+      "id": "beta-1",
+      "company": "beta",
+      "query": "What maximum discount can a rep approve without manager sign-off?",
+      "expected": { "documentId": "discounts.md", "lineNo": 2 }
+    },
+    {
+      "id": "beta-2",
+      "company": "beta",
+      "query": "Who approves a discount above 5% for enterprise accounts?",
+      "expected": { "documentId": "discounts.md", "lineNo": 4 }
+    },
+    {
+      "id": "beta-3",
+      "company": "beta",
+      "query": "Can an opened product be returned without a recall?",
+      "expected": { "documentId": "returns.md", "lineNo": 3 }
+    },
+    {
+      "id": "beta-4",
+      "company": "beta",
+      "query": "How many days to return unopened sealed items with an invoice?",
+      "expected": { "documentId": "returns.md", "lineNo": 2 }
+    },
+    {
+      "id": "beta-5",
+      "company": "beta",
+      "query": "What late fee applies to overdue enterprise invoices?",
+      "expected": { "documentId": "credit.md", "lineNo": 3 }
+    },
+    {
+      "id": "beta-6",
+      "company": "beta",
+      "query": "How many annual vacation leave days do employees receive?",
+      "expected": "abstain"
+    }
+  ]
+}

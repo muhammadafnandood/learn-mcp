@@ -1,0 +1,22 @@
+[
+  { "id": 1, "intent": "How did we do overall?", "expectedTool": "get_sales_dashboard", "expectedWidget": "ui://stockroom/kpi-dashboard.html" },
+  { "id": 2, "intent": "Show me recent sales orders in a table.", "expectedTool": "list_orders", "expectedWidget": "ui://widgets/orders-table.html" },
+  { "id": 3, "intent": "Chart monthly sales revenue.", "expectedTool": "get_sales_summary", "expectedWidget": "ui://widgets/sales-chart.html" },
+  { "id": 4, "intent": "Open a form to create a new order.", "expectedTool": "open_order_form", "expectedWidget": "ui://widgets/order-form.html" },
+  { "id": 5, "intent": "Run a year-end sales report task.", "expectedTool": "generate_sales_report", "expectedWidget": "ui://stockroom/task-status.html" },
+  { "id": 6, "intent": "Who is our top customer?", "expectedTool": "get_sales_dashboard", "expectedWidget": "ui://stockroom/kpi-dashboard.html" },
+  { "id": 7, "intent": "Check my draft order status.", "expectedTool": "view_draft", "expectedWidget": null },
+  { "id": 8, "intent": "Search discount policies.", "expectedTool": "search_sales_policy", "expectedWidget": null },
+  { "id": 9, "intent": "Compare 1NF, 2NF, 3NF tables.", "expectedTool": "compare_designs", "expectedWidget": null },
+  { "id": 10, "intent": "Find cooking oil SKUs.", "expectedTool": "find_products", "expectedWidget": null },
+  { "id": 11, "intent": "Show company settings.", "expectedTool": "get_company_settings", "expectedWidget": null },
+  { "id": 12, "intent": "List workspace members.", "expectedTool": "list_company_members", "expectedWidget": null },
+  { "id": 13, "intent": "Check bulk import progress.", "expectedTool": "get_import_status", "expectedWidget": null },
+  { "id": 14, "intent": "Show recent domain events.", "expectedTool": "list_recent_events", "expectedWidget": null },
+  { "id": 15, "intent": "Look up a single order by ID.", "expectedTool": "get_order", "expectedWidget": null },
+  { "id": 16, "intent": "Add an item to my draft order.", "expectedTool": "add_to_draft", "expectedWidget": null },
+  { "id": 17, "intent": "Submit my draft order.", "expectedTool": "submit_draft", "expectedWidget": null },
+  { "id": 18, "intent": "Update monthly sales threshold.", "expectedTool": "update_company_settings", "expectedWidget": null },
+  { "id": 19, "intent": "Approve a waiting sales report.", "expectedTool": "approve_report", "expectedWidget": null },
+  { "id": 20, "intent": "Prepare a monthly sales review.", "expectedTool": "get_sales_summary", "expectedWidget": "ui://widgets/sales-chart.html" }
+]
